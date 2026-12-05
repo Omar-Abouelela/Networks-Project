@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CSEN 503 — Live Server Metrics</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; }
+    body { margin: 0; padding: 24px; max-width: 1000px; margin-inline: auto; }
+    h1 { margin: 0 0 6px; font-size: 1.5rem; }
+    .sub { color: #94a3b8; font-size: 0.9rem; margin-bottom: 20px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; }
+    .ok { background: #14532d; color: #86efac; }
+    .err { background: #7f1d1d; color: #fca5a5; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 24px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; }
+    .label { color: #94a3b8; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .value { font-size: 2rem; font-weight: 700; margin-top: 6px; color: #f8fafc; }
+    .users { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .pill { background: #0ea5e922; border: 1px solid #0ea5e955; color: #7dd3fc; padding: 4px 10px; border-radius: 999px; font-size: 0.85rem; }
+    table { width: 100%; border-collapse: collapse; background: #1e293b; border: 1px solid #334155; border-radius: 10px; overflow: hidden; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #334155; font-size: 0.85rem; }
+    th { background: #0f172a; color: #94a3b8; font-weight: 600; }
+    code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #facc15; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>CSEN 503 — Live Server Metrics <span id="status" class="badge err">Connecting...</span></h1>
+  <div class="sub">Real-time connection count, throughput, latency, and server-observed payloads (ciphertext when E2E encrypted).</div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Active Connections</div>
+      <div id="active" class="value">0</div>
+    </div>
+    <div class="card">
+      <div class="label">Throughput (msg/s)</div>
+      <div id="throughput" class="value">0.00</div>
+    </div>
+    <div class="card">
+      <div class="label">Avg Latency (ms)</div>
+      <div id="latency" class="value">0.00</div>
+    </div>
+    <div class="card">
+      <div class="label">Total Messages</div>
+      <div id="total" class="value">0</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 24px;">
+    <div class="label">Online Clients</div>
+    <div id="users" class="users"><span style="color:#64748b">None connected</span></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Time</th>
+        <th>Protocol</th>
+        <th>From</th>
+        <th>To</th>
+        <th>Server-Observed Payload</th>
+      </tr>
+    </thead>
+    <tbody id="logs">
+      <tr><td colspan="5" style="color:#64748b">Waiting for messages...</td></tr>
+    </tbody>
+  </table>
+
+  <script>
+    const statusEl = document.getElementById("status");
+    function render(data) {
+      document.getElementById("active").textContent = data.active_connections;
+      document.getElementById("throughput").textContent = Number(data.throughput_mps).toFixed(2);
+      document.getElementById("latency").textContent = Number(data.avg_latency_ms).toFixed(2);
+      document.getElementById("total").textContent = data.total_messages;
+
+      const usersEl = document.getElementById("users");
+      usersEl.innerHTML = data.online_users.length
+        ? data.online_users.map(u => `<span class="pill">${u}</span>`).join("")
+        : '<span style="color:#64748b">None connected</span>';
+
+      const logsEl = document.getElementById("logs");
+      logsEl.innerHTML = data.recent_logs.length
+        ? data.recent_logs.map(l => `
+            <tr>
+              <td>${l.timestamp}</td>
+              <td>${l.protocol}</td>
+              <td>${l.sender}</td>
+              <td>${l.recipient}</td>
+              <td><code>${String(l.payload_preview).replace(/</g, "&lt;")}</code></td>
+            </tr>`).join("")
+        : '<tr><td colspan="5" style="color:#64748b">Waiting for messages...</td></tr>';
+    }
+
+    function connect() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${location.host}/ws/metrics`);
+      ws.onopen = () => { statusEl.textContent = "Live"; statusEl.className = "badge ok"; };
+      ws.onmessage = (ev) => render(JSON.parse(ev.data));
+      ws.onclose = () => {
+        statusEl.textContent = "Reconnecting...";
+        statusEl.className = "badge err";
+        setTimeout(connect, 1500);
+      };
+    }
+    connect();
+  </script>
+</body>
+</html>
