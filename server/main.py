@@ -14,6 +14,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 
 from server.connection_manager import ConnectionManager
+from server.groups import GroupManager
 from server.metrics import MetricsTracker
 
 logging.basicConfig(
@@ -27,7 +28,26 @@ CLIENT_DIR = BASE_DIR / "client"
 METRICS_HTML = Path(__file__).resolve().parent / "metrics_dashboard.html"
 
 manager = ConnectionManager(heartbeat_interval=3.0, stale_timeout=7.0)
+groups = GroupManager(manager)
 metrics = MetricsTracker(throughput_window_sec=10.0, max_logs=50)
+
+
+def _record_message_metrics(sender: str, recipient: str, data: dict[str, Any]) -> None:
+    """Record latency, throughput, and payload preview for any routed chat message."""
+    protocol = str(data.get("protocol", "protocol_a"))
+    payload_preview = str(data.get("ciphertext") or data.get("payload") or "")
+    sent_ts = data.get("client_ts")
+    latency_ms: float | None = None
+    if isinstance(sent_ts, (int, float)):
+        latency_ms = max(0.0, (time.time() * 1000.0) - float(sent_ts))
+
+    metrics.record_message(
+        sender=sender,
+        recipient=recipient,
+        protocol=protocol,
+        payload_preview=payload_preview,
+        latency_ms=latency_ms,
+    )
 
 
 async def _sync_and_broadcast_metrics() -> None:
@@ -116,6 +136,7 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
     await manager.broadcast_json(
         {"type": "presence", "online_users": manager.online_users()}
     )
+    await groups.sync_member(client_id)
 
     try:
         while True:
@@ -133,14 +154,19 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
             if msg_type == "pong":
                 continue
 
+            if await groups.handle(client_id, data):
+                if msg_type == "group_chat":
+                    _record_message_metrics(
+                        sender=client_id,
+                        recipient=f"group:{data.get('group', '')}",
+                        data=data,
+                    )
+                    await _sync_and_broadcast_metrics()
+                continue
+
             recipient = str(data.get("to", ""))
             protocol = str(data.get("protocol", "protocol_a"))
             payload_preview = str(data.get("ciphertext") or data.get("payload") or "")
-
-            sent_ts = data.get("client_ts")
-            latency_ms: float | None = None
-            if isinstance(sent_ts, (int, float)):
-                latency_ms = max(0.0, (time.time() * 1000.0) - float(sent_ts))
 
             logger.info(
                 "[%s] %s -> %s | payload=%s",
@@ -149,13 +175,7 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
                 recipient,
                 payload_preview,
             )
-            metrics.record_message(
-                sender=client_id,
-                recipient=recipient,
-                protocol=protocol,
-                payload_preview=payload_preview,
-                latency_ms=latency_ms,
-            )
+            _record_message_metrics(sender=client_id, recipient=recipient, data=data)
 
             if recipient:
                 delivered = await manager.send_json(
