@@ -38,7 +38,50 @@ const ChatCrypto = (() => {
     );
   }
 
-  return { deriveKey };
+  // ---- helpers: ciphertext is bytes, but chat messages are JSON text, so we
+  // ---- convert bytes <-> base64 text to send them safely.
+  function toBase64(bytes) {
+    let binary = "";
+    for (const b of bytes) binary += String.fromCharCode(b);
+    return btoa(binary);
+  }
+
+  function fromBase64(text) {
+    const binary = atob(text);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  /**
+   * Encrypt a text message.
+   * Returns { ciphertext, iv } (both base64 text), ready to put in the JSON
+   * message fields "ciphertext" and "iv".
+   */
+  async function encrypt(key, plaintext) {
+    // A fresh random 12-byte IV for EVERY message. Reusing an IV with the
+    // same key breaks AES-GCM's security, so never reuse it.
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = new TextEncoder().encode(plaintext); // UTF-8: handles Arabic, quotes, \n
+    const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, data);
+    return { ciphertext: toBase64(new Uint8Array(encrypted)), iv: toBase64(iv) };
+  }
+
+  /**
+   * Decrypt a message. Returns the original text.
+   * Throws an error if the key is wrong or the message was changed
+   * (AES-GCM checks integrity, not just secrecy).
+   */
+  async function decrypt(key, ciphertext, iv) {
+    const decrypted = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: fromBase64(iv) },
+      key,
+      fromBase64(ciphertext)
+    );
+    return new TextDecoder().decode(decrypted);
+  }
+
+  return { deriveKey, encrypt, decrypt };
 })();
 
 // Lets the same file be used by the web page (window.ChatCrypto) and by tests in Node.
