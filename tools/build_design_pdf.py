@@ -6,7 +6,7 @@ Usage (from the project root):
     python tools/build_design_pdf.py
 
 Markdown rules understood (the same ones the design document uses):
-  * a line "---" starts a new page
+  * a line "---" separates parts (text flows, no forced page break)
   * "# Title"      page title (the line after the first title is the subtitle)
   * "## Heading"   section heading
   * "- text"       bullet; **bold** and `code` are supported inside
@@ -27,7 +27,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
-    BaseDocTemplate, Frame, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
+    BaseDocTemplate, Frame, KeepTogether, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,27 +45,27 @@ HEAD_BG = colors.HexColor("#EEF3F2")
 LEFT = 51
 PAGE_W, PAGE_H = A4
 
-BODY = ParagraphStyle("body", fontName="Helvetica", fontSize=9.8, leading=13.4,
+BODY = ParagraphStyle("body", fontName="Helvetica", fontSize=11.5, leading=14.3,
                       textColor=TEXT, alignment=TA_LEFT, leftIndent=13, bulletIndent=1,
-                      spaceAfter=5.5, bulletFontName="ZapfDingbats", bulletFontSize=6.5,
+                      spaceAfter=4.5, bulletFontName="ZapfDingbats", bulletFontSize=6.5,
                       bulletColor=TEAL)
-TITLE = ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=22, leading=26,
-                       textColor=NAVY, spaceBefore=28, spaceAfter=6)
-SUBTITLE = ParagraphStyle("sub", fontName="Helvetica", fontSize=8.8, leading=12,
+TITLE = ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=21, leading=25,
+                       textColor=NAVY, spaceBefore=14, spaceAfter=6, keepWithNext=1)
+SUBTITLE = ParagraphStyle("sub", fontName="Helvetica", fontSize=10, leading=13,
                           textColor=MUTED, spaceAfter=10)
-HEADING = ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=11.8, leading=15,
-                         textColor=TEAL, spaceBefore=8, spaceAfter=6)
-CODEBOX = ParagraphStyle("code", fontName="Courier", fontSize=7.3, leading=10,
+HEADING = ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=12.5, leading=15.5,
+                         textColor=TEAL, spaceBefore=8, spaceAfter=6, keepWithNext=1)
+CODEBOX = ParagraphStyle("code", fontName="Courier", fontSize=8.2, leading=10.5,
                          textColor=NAVY, backColor=CODE_BG, borderPadding=(6, 8, 6, 8),
                          leftIndent=24, rightIndent=8, spaceBefore=6, spaceAfter=12)
-CELL = ParagraphStyle("cell", fontName="Helvetica", fontSize=9.2, leading=11.5, textColor=TEXT)
+CELL = ParagraphStyle("cell", fontName="Helvetica", fontSize=10.8, leading=12.8, textColor=TEXT)
 CELLB = ParagraphStyle("cellb", parent=CELL, fontName="Helvetica-Bold")
 
 
 def inline(text: str) -> str:
     """Escape XML, then turn **bold** and `code` into ReportLab markup."""
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    text = re.sub(r"`([^`]+)`", r'<font name="Courier" size="7.8" color="#18314A">\1</font>', text)
+    text = re.sub(r"`([^`]+)`", r'<font name="Courier" size="9.6" color="#18314A">\1</font>', text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", text)
     return text
 
@@ -98,7 +98,7 @@ def parse(md: str) -> list:
         if not line.strip():
             i += 1
         elif line.strip() == "---":
-            flow.append(PageBreak())
+            flow.append(Spacer(1, 6))  # "---" separates parts; text flows so the 11 pt body fits 3 pages
             i += 1
         elif line.startswith("# "):
             flow.append(Paragraph(inline(line[2:]), TITLE))
@@ -124,8 +124,7 @@ def parse(md: str) -> list:
                 if not all(re.fullmatch(r":?-+:?", c) for c in cells):
                     rows.append(cells)
                 i += 1
-            flow.append(build_table(rows))
-            flow.append(Spacer(1, 9))
+            flow.append(KeepTogether([build_table(rows), Spacer(1, 9)]))
         elif re.fullmatch(r"`[^`]+`", line.strip()):
             flow.append(Paragraph(line.strip()[1:-1].replace("&", "&amp;").replace("<", "&lt;"), CODEBOX))
             i += 1
