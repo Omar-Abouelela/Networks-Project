@@ -1,12 +1,126 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CSEN 503 Messaging</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#10151d" />
+  <title>CSEN 503 · Relay</title>
+  <link rel="stylesheet" href="/client/styles.css" />
+  <script defer src="/client/crypto.js"></script>
+  <script defer src="/client/app.js"></script>
 </head>
 <body>
-  <h1>CSEN 503 Messaging — Setup Complete</h1>
-  <p>Client UI will be built here.</p>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Relay home">
+        <span class="brand-mark" aria-hidden="true">R</span>
+        <span><strong>relay</strong><small>CSEN 503 messaging</small></span>
+      </a>
+      <form id="connection-form" class="connection-form">
+        <label class="compact-field">
+          <span>Your ID</span>
+          <input id="client-id" name="client-id" maxlength="64" autocomplete="username" placeholder="e.g. youssef" required />
+        </label>
+        <label class="compact-field server-field">
+          <span>Server address</span>
+          <input id="server-url" name="server-url" inputmode="url" autocomplete="url" placeholder="http://192.168.1.10:8000" />
+        </label>
+        <button id="connection-toggle" class="button button-primary" type="submit">Connect</button>
+      </form>
+    </header>
+
+    <div class="connection-strip">
+      <span id="connection-indicator" class="status-dot" aria-hidden="true"></span>
+      <span id="connection-status" role="status" aria-live="polite">Disconnected</span>
+      <span class="connection-hint">Connect from the same Wi-Fi or hotspot as the server.</span>
+    </div>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Chats and online users">
+        <div class="sidebar-heading">
+          <div><span class="eyebrow">MESSAGES</span><h1>Workspace</h1></div>
+          <button id="group-toggle" class="icon-button" type="button" aria-label="Create group" title="Create group">＋</button>
+        </div>
+
+        <form id="new-chat-form" class="new-chat-form">
+          <label class="sr-only" for="recipient-id">Start a direct chat with an ID</label>
+          <input id="recipient-id" maxlength="64" placeholder="Start a chat by ID" autocomplete="off" />
+          <button class="button button-quiet" type="submit">Open</button>
+        </form>
+
+        <form id="group-form" class="group-form" hidden>
+          <label for="group-name">Group name</label>
+          <input id="group-name" maxlength="48" placeholder="e.g. project-team" />
+          <label for="group-members">Other member IDs <span>(comma separated)</span></label>
+          <input id="group-members" placeholder="member1, member2" autocomplete="off" />
+          <p class="form-help">A group needs at least three members. Your ID is added automatically.</p>
+          <div class="form-actions">
+            <button id="group-cancel" class="button button-quiet" type="button">Cancel</button>
+            <button class="button button-primary" type="submit">Create group</button>
+          </div>
+        </form>
+
+        <div class="section-label"><span>YOUR CHATS</span><span id="chat-count" class="count-pill">0</span></div>
+        <nav id="thread-list" class="thread-list" aria-label="Your chats"></nav>
+
+        <div class="section-label online-heading"><span>ONLINE NOW</span><span id="online-count" class="count-pill">0</span></div>
+        <ul id="online-users" class="online-list" aria-label="Online users"></ul>
+
+        <div class="sidebar-footer">
+          <span class="avatar avatar-self" id="self-avatar">?</span>
+          <div class="self-details"><strong id="self-name">Not connected</strong><small>your device</small></div>
+          <button id="export-button" class="icon-button export-button" type="button" title="Export this conversation" aria-label="Export this conversation">⇩</button>
+        </div>
+      </aside>
+
+      <main class="chat-area">
+        <section id="empty-state" class="empty-state">
+          <div class="empty-art" aria-hidden="true"><span>↗</span><i></i><b></b></div>
+          <p class="eyebrow">LOCAL NETWORK CHAT</p>
+          <h2>Your conversations, in one place.</h2>
+          <p>Connect to the server, then choose someone online or start a chat by ID.</p>
+          <div class="empty-note"><span class="note-icon">⌁</span><span>Messages stay on this device. Encrypted messages use your shared passphrase.</span></div>
+        </section>
+
+        <section id="conversation" class="conversation" hidden>
+          <header class="conversation-header">
+            <div class="conversation-title-row">
+              <span id="conversation-avatar" class="avatar avatar-chat">?</span>
+              <div><h2 id="conversation-title">Conversation</h2><p id="conversation-subtitle">Direct message</p></div>
+            </div>
+            <div class="conversation-actions">
+              <label class="protocol-control" for="protocol-select"><span>Protocol</span>
+                <select id="protocol-select" aria-label="Application protocol">
+                  <option value="protocol_a">Protocol A</option>
+                  <option value="protocol_b">Protocol B</option>
+                </select>
+              </label>
+              <button id="mobile-sidebar-toggle" class="icon-button mobile-sidebar-toggle" type="button" aria-label="Show chats">☰</button>
+            </div>
+          </header>
+
+          <div id="message-list" class="message-list" role="log" aria-live="polite" aria-relevant="additions text"></div>
+
+          <footer class="composer-wrap">
+            <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+            <form id="message-form" class="message-form">
+              <label class="sr-only" for="message-input">Write a message</label>
+              <textarea id="message-input" rows="1" maxlength="4000" placeholder="Write a message…" disabled></textarea>
+              <button id="send-button" class="send-button" type="submit" aria-label="Send message" disabled><span aria-hidden="true">↑</span></button>
+            </form>
+            <div class="composer-tools">
+              <label class="encrypt-toggle"><input id="encrypt-toggle" type="checkbox" /> <span class="lock-icon" aria-hidden="true">⌑</span> Encrypt messages</label>
+              <div id="passphrase-wrap" class="passphrase-wrap" hidden>
+                <label for="passphrase">Shared passphrase</label>
+                <input id="passphrase" type="password" autocomplete="off" placeholder="Enter on each device" />
+                <button id="unlock-messages" class="button button-quiet" type="button">Unlock history</button>
+              </div>
+              <span class="keyboard-hint">Enter to send · Shift+Enter for a new line</span>
+            </div>
+          </footer>
+        </section>
+      </main>
+    </div>
+  </div>
 </body>
 </html>

@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from server.connection_manager import ConnectionManager
 from server.groups import GroupManager
@@ -85,6 +86,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="CSEN 503 Messaging Server", lifespan=lifespan)
+app.mount("/client", StaticFiles(directory=CLIENT_DIR), name="client")
 
 
 @app.get("/")
