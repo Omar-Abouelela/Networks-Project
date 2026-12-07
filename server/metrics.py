@@ -13,7 +13,7 @@ from fastapi import WebSocket
 
 @dataclass
 class MessageLogEntry:
-    """A single server-observed message event (shows ciphertext when E2E encrypted)."""
+    """A message event with its content redacted from public metrics."""
 
     timestamp: str
     sender: str
@@ -56,7 +56,6 @@ class MetricsTracker:
         sender: str,
         recipient: str,
         protocol: str,
-        payload_preview: str,
         latency_ms: float | None = None,
     ) -> None:
         """Record a routed message for throughput, latency, and live server logs."""
@@ -69,14 +68,13 @@ class MetricsTracker:
             self._latencies_ms.append(round(latency_ms, 2))
 
         ts_str = time.strftime("%H:%M:%S")
-        preview = payload_preview if len(payload_preview) <= 120 else payload_preview[:117] + "..."
         self._logs.appendleft(
             MessageLogEntry(
                 timestamp=ts_str,
                 sender=sender,
                 recipient=recipient,
                 protocol=protocol,
-                payload_preview=preview,
+                payload_preview="[redacted]",
                 latency_ms=round(latency_ms, 2) if latency_ms is not None else None,
             )
         )

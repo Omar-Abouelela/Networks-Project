@@ -34,9 +34,8 @@ metrics = MetricsTracker(throughput_window_sec=10.0, max_logs=50)
 
 
 def _record_message_metrics(sender: str, recipient: str, data: dict[str, Any]) -> None:
-    """Record latency, throughput, and payload preview for any routed chat message."""
+    """Record routing metrics without exposing message contents."""
     protocol = str(data.get("protocol", "protocol_a"))
-    payload_preview = str(data.get("ciphertext") or data.get("payload") or "")
     sent_ts = data.get("client_ts")
     latency_ms: float | None = None
     if isinstance(sent_ts, (int, float)):
@@ -46,7 +45,6 @@ def _record_message_metrics(sender: str, recipient: str, data: dict[str, Any]) -
         sender=sender,
         recipient=recipient,
         protocol=protocol,
-        payload_preview=payload_preview,
         latency_ms=latency_ms,
     )
 
@@ -168,14 +166,11 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
 
             recipient = str(data.get("to", ""))
             protocol = str(data.get("protocol", "protocol_a"))
-            payload_preview = str(data.get("ciphertext") or data.get("payload") or "")
-
             logger.info(
-                "[%s] %s -> %s | payload=%s",
+                "[%s] %s -> %s",
                 protocol,
                 client_id,
                 recipient,
-                payload_preview,
             )
             _record_message_metrics(sender=client_id, recipient=recipient, data=data)
 
