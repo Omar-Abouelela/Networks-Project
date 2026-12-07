@@ -6,6 +6,7 @@
   const elements = Object.fromEntries([
     "connection-form", "client-id", "server-url", "connection-toggle", "connection-indicator", "connection-status",
     "self-avatar", "self-name", "recipient-id", "new-chat-form", "group-toggle", "group-form", "group-name",
+    "empty-sidebar-toggle",
     "group-members", "group-cancel", "thread-list", "chat-count", "online-users", "online-count", "empty-state",
     "conversation", "conversation-avatar", "conversation-title", "conversation-subtitle", "message-list",
     "message-form", "message-input", "send-button", "protocol-select", "encrypt-toggle", "passphrase-wrap",
@@ -667,5 +668,6 @@
     }
   });
   elements["export-button"].addEventListener("click", exportConversation);
+  elements["empty-sidebar-toggle"].addEventListener("click", () => elements.workspace.classList.toggle("sidebar-open"));
   elements["mobile-sidebar-toggle"].addEventListener("click", () => elements.workspace.classList.toggle("sidebar-open"));
 })();

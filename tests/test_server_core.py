@@ -86,6 +86,8 @@ async def _verify_ws(port: int) -> None:
         m2 = json.loads(r.read().decode())
         assert m2["active_connections"] == 0, m2
         assert m2["total_messages"] == 1, m2
+        assert m2["recent_logs"][0]["payload_preview"] == "[redacted]", m2
+        assert special not in json.dumps(m2["recent_logs"]), m2["recent_logs"]
 
 
 def main() -> None:

@@ -115,10 +115,10 @@ class GroupManager:
         group_seq = len(history) + 1
         message = {**data, "from": sender, "group_seq": group_seq}
         history.append(message)
-        # Server console log: shows only ciphertext (grading: "server only ever sees ciphertext").
+        # Never include message contents in server logs.
         logger.info(
-            "[group] %s -> %s #%d | payload=%s",
-            sender, group_id, group_seq, str(data.get("ciphertext") or data.get("payload") or ""),
+            "[group] %s -> %s #%d",
+            sender, group_id, group_seq,
         )
         if msg_id:
             self._seen[group_id][key] = group_seq
