@@ -149,6 +149,8 @@
       fetchPresence();
       startPresencePolling();
       flushPending();
+      const syncGroups = groupSyncState();
+      if (Object.keys(syncGroups).length) sendFrame({ type: "group_sync", groups: syncGroups });
     });
     connection.addEventListener("message", (event) => { if (socket === connection) handleFrame(event.data); });
     connection.addEventListener("error", () => { if (socket === connection) setConnection("Connection interrupted", "waiting"); });
@@ -293,6 +295,19 @@
           receiveMessage(frame, "direct");
         }
     }
+  }
+
+  function groupSyncState() {
+    const groups = {};
+    for (const [groupId, group] of Object.entries(state.groups || {})) {
+      const seqs = new Set(
+        (group.messages || []).map((m) => m.group_seq).filter((s) => Number.isInteger(s) && s > 0)
+      );
+      let last = 0;
+      while (seqs.has(last + 1)) last += 1;
+      groups[groupId] = last;
+    }
+    return groups;
   }
 
   function ensureGroup(groupId, members = []) {
