@@ -178,8 +178,7 @@ class ReliabilityLayer:
         """Optionally pick a client's wire protocol at connect time (?protocol=b)."""
         if name in ("a", "b"):
             name = f"protocol_{name}"
-        if name in PROTOCOLS:
-            self._client_proto[client_id] = name
+        self._client_proto[client_id] = name if name in PROTOCOLS else DEFAULT_PROTOCOL
 
     def forget_client(self, client_id: str) -> None:
         """Drop per-connection state when a client disconnects."""
@@ -189,18 +188,18 @@ class ReliabilityLayer:
         """Turn a raw frame into a normalized dict, or send an error and return None."""
         protocol = detect_protocol(raw)
         if protocol is None:
-            logger.info("Unrecognised frame from %s: %.80s", client_id, raw)
+            logger.info("Unrecognised frame format from %s", client_id)
             await self._send(client_id, {"type": "error", "error": "unrecognised frame format"})
             return None
         try:
             msg = protocol.decode(raw)
         except ProtocolError as exc:
-            logger.info("Bad %s frame from %s: %s", protocol.name, client_id, exc)
+            logger.info("Bad %s frame from %s", protocol.name, client_id)
             await self._send(client_id, {"type": "error", "error": str(exc)})
             return None
 
         msg.pop("from", None)  # never trust a client-supplied sender
-        msg.setdefault("protocol", protocol.name)
+        msg["protocol"] = protocol.name
         if msg["type"] in ("chat", "group_chat"):
             # Reply to this client in the format it actually speaks.
             self._client_proto[client_id] = protocol.name
@@ -212,6 +211,10 @@ class ReliabilityLayer:
         if protocol.name == DEFAULT_PROTOCOL:
             return await self.manager.send_json(client_id, message)
         return await self.manager.send_text(client_id, protocol.encode(message))
+
+    async def send_event(self, client_id: str, event: dict[str, Any]) -> bool:
+        """Send a group event or response using the recipient's chat protocol."""
+        return await self._send(client_id, event)
 
     # -- routing ----------------------------------------------------------
 

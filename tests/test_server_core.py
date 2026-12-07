@@ -10,7 +10,8 @@ import urllib.request
 import websockets
 
 
-def _start_server(port: int) -> subprocess.Popen:
+def _start_server(port: int, *, capture_logs: bool = True) -> subprocess.Popen:
+    output = subprocess.PIPE if capture_logs else subprocess.DEVNULL
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -24,13 +25,13 @@ def _start_server(port: int) -> subprocess.Popen:
             "--log-level",
             "warning",
         ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdout=output,
+        stderr=output,
     )
     for _ in range(50):
         if proc.poll() is not None:
             out, err = proc.communicate()
-            raise RuntimeError(f"Server exited early: {err.decode()}")
+            raise RuntimeError(f"Server exited early: {(err or b'').decode()}")
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/metrics", timeout=1) as resp:
                 if resp.status == 200:

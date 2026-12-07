@@ -8,12 +8,14 @@ Responsibilities:
     ("group_create", "group_chat", "group_history") and a "group" field
     instead of the 1-to-1 "to" field.
 
-The server only ever sees the "ciphertext" field, never the plaintext.
+When a sender enables encryption, only ciphertext is stored or forwarded.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.connection_manager import ConnectionManager
@@ -26,9 +28,14 @@ MIN_GROUP_SIZE = 3
 class GroupManager:
     """In-memory group registry, message history and per-member delivery cursors."""
 
-    def __init__(self, manager: ConnectionManager) -> None:
+    def __init__(
+        self, manager: ConnectionManager,
+        send_event: Callable[[str, dict[str, Any]], Awaitable[bool]] | None = None,
+    ) -> None:
         """Keep a reference to the ConnectionManager so we can send to clients."""
         self._manager = manager
+        self._send_event = send_event or manager.send_json
+        self._delivery_locks: dict[tuple[str, str], asyncio.Lock] = {}
         # group_id -> ordered list of member client_ids
         self._members: dict[str, list[str]] = {}
         # group_id -> every message in order; list index + 1 == group_seq
@@ -85,13 +92,13 @@ class GroupManager:
         try:
             self.create_group(group_id, members)
         except ValueError as exc:
-            await self._manager.send_json(
+            await self._send_event(
                 sender, {"type": "group_error", "group": group_id, "error": str(exc)}
             )
             return
         notice = {"type": "group_created", "group": group_id, "members": self._members[group_id]}
         for member in self._members[group_id]:
-            await self._manager.send_json(member, notice)
+            await self._send_event(member, notice)
 
     async def _handle_chat(self, sender: str, data: dict[str, Any]) -> None:
         """Store a group message, deliver it to online members, ACK the sender."""
@@ -99,7 +106,7 @@ class GroupManager:
         msg_id = str(data.get("id", ""))
 
         if sender not in self._members.get(group_id, []):
-            await self._manager.send_json(
+            await self._send_event(
                 sender,
                 {"type": "group_error", "group": group_id, "error": "not a member of this group"},
             )
@@ -138,7 +145,7 @@ class GroupManager:
             m for m in self._members[group_id]
             if m != sender and self._cursor[group_id][m] >= group_seq
         ]
-        await self._manager.send_json(
+        await self._send_event(
             sender,
             {
                 "type": "ack",
@@ -159,13 +166,16 @@ class GroupManager:
         sent = 0
         history = self._history[group_id]
         # Cursor only moves forward after a successful send, so nothing is lost.
-        while self._cursor[group_id][member] < len(history):
-            next_index = self._cursor[group_id][member]  # 0-based index of next message
-            ok = await self._manager.send_json(member, history[next_index])
-            if not ok:
-                break
-            self._cursor[group_id][member] = next_index + 1
-            sent += 1
+        lock = self._delivery_locks.setdefault((group_id, member), asyncio.Lock())
+        async with lock:
+            while self._cursor[group_id][member] < len(history):
+                next_index = self._cursor[group_id][member]
+                message = history[next_index]
+                if message["from"] != member:
+                    if not await self._send_event(member, message):
+                        break
+                    sent += 1
+                self._cursor[group_id][member] = next_index + 1
         return sent
 
     async def sync_member(self, client_id: str) -> None:
@@ -173,7 +183,7 @@ class GroupManager:
         group_ids = self.groups_for(client_id)
         if not group_ids:
             return
-        await self._manager.send_json(
+        await self._send_event(
             client_id,
             {
                 "type": "group_list",

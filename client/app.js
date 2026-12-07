@@ -2,6 +2,7 @@
   "use strict";
 
   const STORE_KEY = "csen503.relay.client.v1";
+  const LAST_ID_KEY = "csen503.relay.client.v2.last-id";
   const defaults = { clientId: "", direct: {}, groups: {}, pending: [], sequences: {} };
   const elements = Object.fromEntries([
     "connection-form", "client-id", "server-url", "connection-toggle", "connection-indicator", "connection-status",
@@ -13,7 +14,7 @@
     "passphrase", "unlock-messages", "notice", "export-button", "mobile-sidebar-toggle", "workspace"
   ].map((id) => [id, document.getElementById(id)]));
 
-  let state = readState();
+  let state = readState(lastId());
   let activeConversation = null;
   let socket = null;
   let manuallyDisconnected = true;
@@ -25,24 +26,32 @@
   let derivedKey = null;
   let noticeTimer = null;
 
-  function readState() {
+  function lastId() {
+    try { return localStorage.getItem(LAST_ID_KEY) || JSON.parse(localStorage.getItem(STORE_KEY) || "{}").clientId || ""; }
+    catch { return ""; }
+  }
+
+  function profileKey(id) { return `csen503.relay.client.v2.profile:${encodeURIComponent(id)}`; }
+
+  function readState(id) {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+      const saved = id ? JSON.parse(localStorage.getItem(profileKey(id)) || "{}") : {};
       return {
         ...defaults,
-        ...saved,
-        direct: saved.direct && typeof saved.direct === "object" ? saved.direct : {},
-        groups: saved.groups && typeof saved.groups === "object" ? saved.groups : {},
+        clientId: id,
+        direct: Object.assign(Object.create(null), saved.direct),
+        groups: Object.assign(Object.create(null), saved.groups),
         pending: Array.isArray(saved.pending) ? saved.pending : [],
         sequences: saved.sequences && typeof saved.sequences === "object" ? saved.sequences : {}
       };
     } catch {
-      return { ...defaults, direct: {}, groups: {}, pending: [], sequences: {} };
+      return { ...defaults, clientId: id, direct: Object.create(null), groups: Object.create(null), pending: [], sequences: {} };
     }
   }
 
   function saveState() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+    if (!state.clientId) return;
+    try { localStorage.setItem(profileKey(state.clientId), JSON.stringify(state)); }
     catch { showNotice("This browser could not save the local conversation history.", true); }
   }
 
@@ -87,7 +96,7 @@
     return "http://localhost:8000";
   }
 
-  function webSocketUrl(clientId) {
+  function webSocketUrl(clientId, protocol) {
     let base;
     try { base = new URL(getServerBase()); }
     catch { throw new Error("Enter a valid server address, such as http://192.168.1.10:8000."); }
@@ -97,6 +106,7 @@
     base.protocol = base.protocol === "https:" ? "wss:" : base.protocol === "http:" ? "ws:" : base.protocol;
     base.pathname = `/ws/${encodeURIComponent(clientId)}`;
     base.search = "";
+    base.searchParams.set("protocol", protocol);
     base.hash = "";
     return base.toString();
   }
@@ -108,24 +118,31 @@
       elements["client-id"].focus();
       return;
     }
-    state.clientId = id;
-    saveState();
+    switchProfile(id);
+    try { localStorage.setItem(LAST_ID_KEY, id); } catch { /* optional convenience */ }
     elements["self-name"].textContent = id;
     elements["self-avatar"].textContent = initials(id);
     manuallyDisconnected = false;
     clearTimeout(retryTimer);
     setConnection("Connecting…", "waiting");
 
+    const previous = socket;
+    let connection;
     try {
-      socket = new WebSocket(webSocketUrl(id));
+      const protocol = elements["protocol-select"].value;
+      connection = new WebSocket(webSocketUrl(id, protocol));
+      connection.relayProtocol = protocol;
+      socket = connection;
     } catch (error) {
       manuallyDisconnected = true;
       setConnection("Could not start connection");
       showNotice(error.message || "Could not connect to the server.", true);
       return;
     }
+    if (previous && previous.readyState < WebSocket.CLOSING) previous.close(1000, "Switch protocol");
 
-    socket.addEventListener("open", () => {
+    connection.addEventListener("open", () => {
+      if (socket !== connection) return;
       retryCount = 0;
       setConnection("Connected", "on");
       showNotice("Connected. Your group list and any stored group messages will sync automatically.");
@@ -133,13 +150,15 @@
       startPresencePolling();
       flushPending();
     });
-    socket.addEventListener("message", (event) => handleFrame(event.data));
-    socket.addEventListener("error", () => setConnection("Connection interrupted", "waiting"));
-    socket.addEventListener("close", () => {
+    connection.addEventListener("message", (event) => { if (socket === connection) handleFrame(event.data); });
+    connection.addEventListener("error", () => { if (socket === connection) setConnection("Connection interrupted", "waiting"); });
+    connection.addEventListener("close", (event) => {
+      if (socket !== connection) return;
       stopPresencePolling();
       onlineUsers = new Set();
       renderOnlineUsers();
-      if (manuallyDisconnected) {
+      if (manuallyDisconnected || (event.code === 1000 && event.reason === "Replaced by new connection")) {
+        manuallyDisconnected = true;
         setConnection("Disconnected");
         return;
       }
@@ -153,6 +172,7 @@
     stopPresencePolling();
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "User disconnected");
     socket = null;
+    onlineUsers = new Set();
     setConnection("Disconnected");
     renderOnlineUsers();
   }
@@ -176,16 +196,17 @@
   }
 
   async function fetchPresence() {
+    const connection = socket;
     try {
       const response = await fetch(`${getServerBase()}/api/users`, { cache: "no-store" });
       if (!response.ok) return;
       const data = await response.json();
+      if (socket !== connection || !isConnected()) return;
       updatePresence(Array.isArray(data.online_users) ? data.online_users : []);
     } catch { /* The WebSocket status remains the source of connection state. */ }
   }
 
   function updatePresence(users) {
-    const previous = onlineUsers;
     onlineUsers = new Set(users.map(normalizeId).filter(Boolean));
     renderOnlineUsers();
     if (activeConversation?.kind === "direct") {
@@ -193,26 +214,22 @@
         ? "Online · direct message"
         : "Direct message";
     }
-    const newlyOnline = [...onlineUsers].filter((id) => !previous.has(id));
-    if (newlyOnline.length) flushPending(new Set(newlyOnline));
   }
 
   function sendFrame(frame) {
     if (!isConnected()) return false;
     try {
-      socket.send(JSON.stringify(frame));
+      const protocol = socket.relayProtocol;
+      socket.send(RelayProtocol.encode({ ...frame, protocol }, protocol));
       return true;
     } catch {
       return false;
     }
   }
 
-  function flushPending(onlyRecipients) {
+  function flushPending() {
     if (!isConnected()) return;
     for (const item of [...state.pending]) {
-      const peer = item.type === "chat" ? item.to : null;
-      if (peer && onlyRecipients && !onlyRecipients.has(peer)) continue;
-      if (peer && !onlineUsers.has(peer)) continue;
       if (sendFrame(item)) {
         const message = findMessage(item.id);
         if (message) message.status = "sending";
@@ -224,9 +241,9 @@
 
   function handleFrame(raw) {
     let frame;
-    try { frame = JSON.parse(raw); }
+    try { frame = RelayProtocol.decode(raw); }
     catch {
-      showNotice("Received a frame that is not JSON. The selected protocol may need the matching server adapter.", true);
+      showNotice("The server sent a message the browser could not read.", true);
       return;
     }
     if (!frame || typeof frame !== "object") return;
@@ -258,6 +275,9 @@
         return;
       case "group_error":
         showNotice(frame.error || `The group “${frame.group || ""}” could not be created.`, true);
+        return;
+      case "error":
+        showNotice(frame.error || "The server could not process that message.", true);
         return;
       case "ack":
         handleAck(frame);
@@ -292,7 +312,7 @@
     else if (!Array.isArray(state.direct[id])) state.direct[id] = [];
     const list = kind === "group" ? state.groups[id].messages : state.direct[id];
     const messageId = normalizeId(frame.id) || `${from}:${frame.group_seq || frame.seq || frame.client_ts || Date.now()}`;
-    if (list.some((message) => message.id === messageId)) return;
+    if (list.some((message) => message.id === messageId && message.from === from)) return;
     list.push({ ...frame, id: messageId, from, receivedAt: Date.now(), status: "received" });
     if (kind === "group" && frame.members) ensureGroup(id, frame.members);
     saveState();
@@ -399,6 +419,26 @@
     if (!Array.isArray(state.direct[peer])) state.direct[peer] = [];
     saveState();
     openConversation("direct", peer);
+  }
+
+  function switchProfile(id) {
+    if (state.clientId === id) return;
+    state = readState(id);
+    activeConversation = null;
+    derivedKey = null;
+    keyForPassphrase = "";
+    elements.passphrase.value = "";
+    elements["encrypt-toggle"].checked = false;
+    elements["passphrase-wrap"].hidden = true;
+    elements["message-input"].value = "";
+    elements["message-input"].disabled = true;
+    elements["send-button"].disabled = true;
+    elements["empty-state"].hidden = false;
+    elements.conversation.hidden = true;
+    elements["message-list"].replaceChildren();
+    elements["self-name"].textContent = id || "Not connected";
+    elements["self-avatar"].textContent = initials(id);
+    renderSidebar();
   }
 
   function openConversation(kind, id) {
@@ -509,13 +549,16 @@
   }
 
   async function sendMessage(text) {
-    const content = text.trimEnd();
-    if (!content || !activeConversation) return;
+    const content = text;
+    if (!content.trim() || !activeConversation) return;
     if (!currentId()) {
       showNotice("Enter your ID and connect before sending a message.", true);
       return;
     }
     const encrypted = elements["encrypt-toggle"].checked;
+    const conversation = activeConversation;
+    const profile = state;
+    const messages = currentMessages();
     let secured = { payload: content };
     if (encrypted) {
       const passphrase = elements.passphrase.value;
@@ -533,7 +576,8 @@
       }
     }
 
-    const { kind, id } = activeConversation;
+    if (state !== profile) return;
+    const { kind, id } = conversation;
     const frame = {
       type: kind === "group" ? "group_chat" : "chat",
       id: newId(),
@@ -544,32 +588,43 @@
       ...(kind === "group" ? { group: id } : { to: id })
     };
     const localMessage = { ...frame, from: currentId(), clientMessage: true, status: "queued" };
-    const messages = currentMessages();
     messages.push(localMessage);
-    if (kind === "direct" || !isConnected()) state.pending.push(frame);
-    if (isConnected()) {
-      sendFrame(frame);
-      localMessage.status = "sending";
-    }
+    state.pending.push(frame);
+    const sent = sendFrame(frame);
+    if (sent) localMessage.status = "sending";
     saveState();
     renderSidebar();
     renderMessages();
-    elements["message-input"].value = "";
-    elements["message-input"].focus();
-    if (!isConnected()) showNotice("Saved to your outbox. It will send after you reconnect.");
+    if (activeConversation === conversation && elements["message-input"].value === text) {
+      elements["message-input"].value = "";
+      elements["message-input"].focus();
+    }
+    if (!sent) showNotice("Saved to your outbox. It will send after you reconnect.");
   }
 
-  function exportConversation() {
+  async function exportConversation() {
     if (!activeConversation) {
       showNotice("Open a conversation before exporting its log.", true);
       return;
     }
     const { kind, id } = activeConversation;
-    const lines = currentMessages().map((message) => {
+    const messages = [...currentMessages()];
+    const profile = state;
+    const passphrase = elements.passphrase.value;
+    const lines = await Promise.all(messages.map(async (message) => {
       const stamp = new Date(Number(message.client_ts || message.receivedAt || Date.now())).toISOString();
       const sender = message.from || currentId() || "unknown";
-      return `[${stamp}] ${sender}: ${message.payload ?? (message.ciphertext ? "[encrypted message]" : "")}`;
-    });
+      let body = message.payload ?? "";
+      if (message.ciphertext && message.iv) {
+        body = "[encrypted message]";
+        if (passphrase) {
+          try { body = await ChatCrypto.decrypt(await getEncryptionKey(passphrase), message.ciphertext, message.iv); }
+          catch { /* Keep the encrypted placeholder when the key is unavailable or wrong. */ }
+        }
+      }
+      return `[${stamp}] ${sender}: ${body}`;
+    }));
+    if (state !== profile) return;
     const blob = new Blob([`CSEN 503 ${kind} chat: ${id}\n\n${lines.join("\n")}\n`], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -585,6 +640,7 @@
     else connect();
   });
   elements["client-id"].value = state.clientId;
+  elements["client-id"].addEventListener("input", () => { if (manuallyDisconnected) switchProfile(currentId()); });
   elements["self-name"].textContent = state.clientId || "Not connected";
   elements["self-avatar"].textContent = initials(state.clientId);
   if (location.protocol === "http:" || location.protocol === "https:") elements["server-url"].value = location.origin;
@@ -661,11 +717,9 @@
     }
   });
   elements["protocol-select"].addEventListener("change", () => {
-    if (elements["protocol-select"].value === "protocol_b") {
-      showNotice("Protocol B is selected. Its custom frame adapter still needs to be integrated with Member 2’s protocol code.");
-    } else {
-      showNotice("Protocol A is selected for new messages.");
-    }
+    if (!manuallyDisconnected) connect();
+    const label = elements["protocol-select"].value === "protocol_b" ? "Protocol B" : "Protocol A";
+    showNotice(`${label} selected.`);
   });
   elements["export-button"].addEventListener("click", exportConversation);
   elements["empty-sidebar-toggle"].addEventListener("click", () => elements.workspace.classList.toggle("sidebar-open"));

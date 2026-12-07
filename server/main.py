@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,9 +32,26 @@ CLIENT_DIR = BASE_DIR / "client"
 METRICS_HTML = Path(__file__).resolve().parent / "metrics_dashboard.html"
 
 manager = ConnectionManager(heartbeat_interval=3.0, stale_timeout=7.0)
-groups = GroupManager(manager)
 reliability = ReliabilityLayer(manager)
+groups = GroupManager(manager, reliability.send_event)
 metrics = MetricsTracker(throughput_window_sec=10.0, max_logs=50)
+DEMO_CIPHERTEXT = os.environ.get("RELAY_DEMO_CIPHERTEXT") == "1"
+
+
+def _ciphertext_info(data: dict[str, Any]) -> tuple[str, int] | None:
+    """Recognize the shape of browser AES-GCM output without retaining its body."""
+    ciphertext, iv = data.get("ciphertext"), data.get("iv")
+    if "payload" in data or not isinstance(ciphertext, str) or not isinstance(iv, str):
+        return None
+    if len(iv) != 16 or not 24 <= len(ciphertext) <= 64_000:
+        return None
+    try:
+        nbytes = len(base64.b64decode(ciphertext, validate=True))
+        if len(base64.b64decode(iv, validate=True)) != 12 or nbytes < 16:
+            return None
+    except (ValueError, binascii.Error):
+        return None
+    return ciphertext, nbytes
 
 
 def _record_message_metrics(sender: str, recipient: str, data: dict[str, Any]) -> None:
@@ -42,12 +62,17 @@ def _record_message_metrics(sender: str, recipient: str, data: dict[str, Any]) -
     if isinstance(sent_ts, (int, float)):
         latency_ms = max(0.0, (time.time() * 1000.0) - float(sent_ts))
 
+    encrypted = _ciphertext_info(data)
     metrics.record_message(
         sender=sender,
         recipient=recipient,
         protocol=protocol,
         latency_ms=latency_ms,
+        ciphertext_bytes=encrypted[1] if encrypted else None,
     )
+    if DEMO_CIPHERTEXT and encrypted:
+        logger.info("Encryption demo: %s -> %s ciphertext=%s… (%d bytes)",
+                    sender, recipient, encrypted[0][:48], encrypted[1])
 
 
 async def _sync_and_broadcast_metrics() -> None:
@@ -166,6 +191,8 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
                     await _sync_and_broadcast_metrics()
                 continue
 
+            if msg_type != "chat":
+                continue
             recipient = str(data.get("to", ""))
             protocol = str(data.get("protocol", "protocol_a"))
             logger.info(
@@ -184,7 +211,7 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
     except WebSocketDisconnect:
         logger.info("Client disconnected cleanly: %s", client_id)
     except Exception as exc:
-        logger.warning("Client socket error (%s): %s", client_id, exc)
+        logger.warning("Client socket error (%s): %s", client_id, type(exc).__name__)
     finally:
         removed = await manager.disconnect(client_id, websocket)
         if removed:

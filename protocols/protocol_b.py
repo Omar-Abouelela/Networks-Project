@@ -28,7 +28,7 @@ from protocols.base import CHAT_TYPES, Protocol, ProtocolError, validate_message
 MAGIC = "PB1"
 SEP = "|"
 HEADER_FIELDS = 9  # MAGIC .. payload_len
-_HEADER_KEYS = {"type", "id", "seq", "from", "to", "group", "client_ts", "iv",
+_HEADER_KEYS = {"type", "id", "seq", "from", "to", "client_ts", "iv",
                 "payload", "ciphertext", "protocol"}
 
 
@@ -91,7 +91,7 @@ class ProtocolB(Protocol):
                     raise ProtocolError("control frame body is not valid JSON") from exc
                 if not isinstance(extras, dict):
                     raise ProtocolError("control frame body must be a JSON object")
-                msg.update(extras)
+                msg.update({key: value for key, value in extras.items() if key not in _HEADER_KEYS})
 
         validate_message(msg)
         return msg
