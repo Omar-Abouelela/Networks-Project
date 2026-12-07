@@ -21,6 +21,7 @@ class MessageLogEntry:
     protocol: str
     payload_preview: str
     latency_ms: float | None = None
+    ciphertext_bytes: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize log entry for JSON API / live dashboard."""
@@ -31,6 +32,7 @@ class MessageLogEntry:
             "protocol": self.protocol,
             "payload_preview": self.payload_preview,
             "latency_ms": self.latency_ms,
+            "ciphertext_bytes": self.ciphertext_bytes,
         }
 
 
@@ -57,6 +59,7 @@ class MetricsTracker:
         recipient: str,
         protocol: str,
         latency_ms: float | None = None,
+        ciphertext_bytes: int | None = None,
     ) -> None:
         """Record a routed message for throughput, latency, and live server logs."""
         now = time.monotonic()
@@ -76,6 +79,7 @@ class MetricsTracker:
                 protocol=protocol,
                 payload_preview="[redacted]",
                 latency_ms=round(latency_ms, 2) if latency_ms is not None else None,
+                ciphertext_bytes=ciphertext_bytes,
             )
         )
 

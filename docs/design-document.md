@@ -1,0 +1,53 @@
+# Relay | Real-Time Messaging
+
+CSEN 503 Computer Networks | Team design document
+
+## 1. Network, transport and message formats
+
+- **Network and link.** Phones and the server laptop join the same Wi-Fi or hotspot. Phones open the laptop's local IPv4 address on port 8000. HTTP serves the interface; the chat stays on a WebSocket connection to `/ws/<client-id>`.
+- **Transport and server.** FastAPI uses asynchronous WebSocket sessions over TCP; each client has a separate connection. A three-second heartbeat helps notice unexpected drops. The metrics page shows active sockets, recent messages per second and a client-to-server timing estimate.
+- **Protocol A.** A WebSocket text frame carries one JSON object. `type` selects the action; `id` identifies a message; `seq` counts messages in a conversation; `to` or `group` is the destination. `payload` holds text, or `ciphertext` and `iv` hold the encrypted body and nonce.
+- **Protocol B.** Chat frames use a custom header and raw UTF-8 body. The decoder splits off nine separators, then checks the body length in UTF-8 bytes. Header fields are percent encoded. Control frames can carry JSON extras after the custom header.
+
+`PB1|type|id|seq|from|target|client_ts|iv|byte_length|body`
+
+- **Protocol rule.** The server decodes both formats into the same internal events and sends chat and group events in the recipient's selected format. For chat data A uses named JSON fields; B uses positions and a byte count so the body can include separators, newlines and Unicode unchanged. Presence and heartbeat use shared JSON control events.
+- **Delivery.** The server assigns the sender from its connection and sends an acknowledgment. Direct messages for offline recipients stay in a bounded in-memory queue, replay in order on reconnect, and are deduplicated by sender and message ID. The browser also suppresses repeated copies.
+
+---
+
+# Client and extra features
+
+## 2. Member 3 | Browser client and mobile UI
+
+- **Build and display.** `client/index.html` defines the interface, `styles.css` fits it to phones, and `app.js` opens the WebSocket, updates presence and keeps direct and group histories separate. The empty screen has a **Show chats** button so the mobile list is reachable before a conversation is open.
+- **Send and recover.** The browser assigns a message ID, tracks state from server acknowledgments, queues unsent items per client ID in local storage, and retries the WebSocket after an unexpected drop. Delivered is a server send acknowledgment; it is not a read receipt.
+- **Protocol and crypto integration.** `client/protocol.js` encodes and decodes both formats. The selector reconnects with the chosen format so the server can replay before the user sends a new message. The client connects the passphrase and encryption UI to `client/crypto.js`.
+- **Limit.** Browser history stays on that device and origin. IDs are labels rather than verified accounts. An encrypted log export requires the correct passphrase to include readable content.
+
+## 3. Two additional features
+
+- **Group chat.** The server enforces a minimum of three and forwards group traffic to members. It remembers a group's messages and each member's progress in memory, allowing offline members to catch up without mixing group messages with direct chat. Restarting the server clears this state.
+- **Symmetric end-to-end encryption.** Members enter the same passphrase on their own devices. PBKDF2 with SHA-256 derives the AES-GCM key, and each encrypted message gets a fresh random 12-byte nonce. Clients decrypt locally. The passphrase and key are not sent by the app. This optional mode needs HTTPS on phones; basic LAN HTTP still works for unencrypted chat.
+- **Metrics privacy.** Dashboard entries contain metadata and ciphertext size when available. Normal logs omit message bodies. The opt-in grading mode prints a short ciphertext preview only in the server terminal so the TA can compare it with readable text on the phones.
+
+---
+
+# Performance and verification
+
+## 4. Measurements from a single loopback run
+
+- **Setup.** One Windows laptop, a fresh localhost Uvicorn server and two WebSocket clients. For each wire format the script sent 60 sequential messages and then a separate 60-message burst. Each message had a 48-byte UTF-8 body. It then closed a recipient socket, queued three more messages, retransmitted one ID and reconnected the recipient.
+
+| Measurement | A / JSON | B / PB1 |
+| --- | --- | --- |
+| Median send-to-receive time | 0.39 ms | 0.40 ms |
+| 95th percentile send-to-receive time | 0.72 ms | 0.53 ms |
+| Burst receipt rate | 7,539.8 msg/s | 6,435.0 msg/s |
+| Three-message reconnect replay | 2.45 ms | 2.67 ms |
+
+- **Method.** One monotonic clock timestamps each client send and receipt on the same host. Burst rate is the received count divided by the elapsed time from first send to last receipt. Offline timing starts before reconnect and ends at the third receipt. The script validates the body, sequence and duplicate behavior.
+- **Interpretation.** Both formats delivered all 60 burst messages and all three queued messages once. Rates differed in this run, but the timings are small and the comparison does not establish a consistent winner or predict Wi-Fi performance.
+- **Encryption comparison.** For a 48-byte ASCII body in a fixed Protocol A event, the UTF-8 frame grew from 118 bytes in plaintext mode to 185 bytes in encrypted mode. Thirty runs with a derived key averaged 0.211 ms for encryption and decryption together on this laptop. The size includes the nonce and base64 representation; the time excludes key derivation and networking.
+- **Functional evidence.** Server checks and all 11 protocol and five group checks passed. Four local WebSocket clients using the browser codec and Web Crypto verified mixed-format chat, encrypted group delivery and replay, outsider isolation, and that metrics did not reveal content. This is not a test on four phones.
+- **Reproduction and demo.** Run `python -m tests.benchmark_protocols`; see the README for other checks. Rehearse on the actual phones and trusted HTTPS setup, including the rubric's airplane-mode case. Open `/metrics` during the demo to show active connections and traffic live.
