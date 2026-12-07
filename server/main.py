@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -14,6 +13,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from protocols.reliability import ReliabilityLayer
 from server.connection_manager import ConnectionManager
 from server.groups import GroupManager
 from server.metrics import MetricsTracker
@@ -30,6 +30,7 @@ METRICS_HTML = Path(__file__).resolve().parent / "metrics_dashboard.html"
 
 manager = ConnectionManager(heartbeat_interval=3.0, stale_timeout=7.0)
 groups = GroupManager(manager)
+reliability = ReliabilityLayer(manager)
 metrics = MetricsTracker(throughput_window_sec=10.0, max_logs=50)
 
 
@@ -65,6 +66,8 @@ async def _metrics_ticker() -> None:
 async def _on_clients_pruned(pruned_ids: list[str]) -> None:
     """Notify remaining clients and metrics dashboards when stale clients drop."""
     logger.info("Pruned stale clients (heartbeat timeout): %s", pruned_ids)
+    for cid in pruned_ids:
+        reliability.forget_client(cid)
     await _sync_and_broadcast_metrics()
     await manager.broadcast_json(
         {"type": "presence", "online_users": manager.online_users()}
@@ -131,23 +134,22 @@ async def metrics_websocket(websocket: WebSocket) -> None:
 async def client_websocket(websocket: WebSocket, client_id: str) -> None:
     """Handle concurrent client WebSocket connections, heartbeats, and message routing."""
     await manager.connect(client_id, websocket)
+    reliability.set_protocol_hint(client_id, websocket.query_params.get("protocol"))
     logger.info("Client connected: %s (active=%d)", client_id, manager.active_count)
     await _sync_and_broadcast_metrics()
     await manager.broadcast_json(
         {"type": "presence", "online_users": manager.online_users()}
     )
     await groups.sync_member(client_id)
+    await reliability.on_connect(client_id)
 
     try:
         while True:
             raw = await websocket.receive_text()
             manager.touch(client_id)
 
-            try:
-                data: dict[str, Any] = json.loads(raw)
-            except json.JSONDecodeError:
-                # Hook for Member 2's custom non-JSON protocol framing
-                logger.info("Raw frame from %s: %s", client_id, raw)
+            data = await reliability.decode(client_id, raw)
+            if data is None:
                 continue
 
             msg_type = data.get("type", "chat")
@@ -175,23 +177,7 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
             _record_message_metrics(sender=client_id, recipient=recipient, data=data)
 
             if recipient:
-                delivered = await manager.send_json(
-                    recipient,
-                    {
-                        **data,
-                        "from": client_id,
-                    },
-                )
-                # Send server ACK back to sender (Member 2 will extend with seq/offline queue)
-                await manager.send_json(
-                    client_id,
-                    {
-                        "type": "ack",
-                        "id": data.get("id"),
-                        "seq": data.get("seq"),
-                        "delivered_live": delivered,
-                    },
-                )
+                await reliability.route_direct(client_id, data)
 
             await _sync_and_broadcast_metrics()
 
@@ -202,6 +188,7 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
     finally:
         removed = await manager.disconnect(client_id, websocket)
         if removed:
+            reliability.forget_client(client_id)
             await _sync_and_broadcast_metrics()
             await manager.broadcast_json(
                 {"type": "presence", "online_users": manager.online_users()}
