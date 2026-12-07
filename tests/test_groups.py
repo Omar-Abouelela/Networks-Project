@@ -104,6 +104,25 @@ async def test_isolation() -> None:
     assert await gm.handle("a", {"type": "chat", "to": "b"}) is False
 
 
+async def test_group_sync_recovers_messages_lost_in_a_dead_socket() -> None:
+    cm, gm, ws = await make_world(["a", "b", "c"])
+    await gm.handle("a", {"type": "group_create", "group": "g", "members": ["b", "c"]})
+    for i in (1, 2):
+        await gm.handle("a", {"type": "group_chat", "group": "g", "id": f"m{i}", "seq": i, "ciphertext": f"c{i}"})
+    # The server believes c got both, but the phone (airplane mode) only holds #1.
+    assert gm._cursor["g"]["c"] == 2
+    ws["c"] = FakeWebSocket()
+    await cm.connect("c", ws["c"])  # type: ignore[arg-type]
+    assert await gm.handle("c", {"type": "group_sync", "groups": {"g": 1}}) is True
+    assert [m["ciphertext"] for m in ws["c"].of_type("group_chat")] == ["c2"]
+    # A client claiming more than exists is clamped: nothing is replayed.
+    await gm.handle("c", {"type": "group_sync", "groups": {"g": 99}})
+    assert len(ws["c"].of_type("group_chat")) == 1
+    # A phone with nothing stored gets the full history back.
+    await gm.handle("c", {"type": "group_sync", "groups": {}})
+    assert [m["ciphertext"] for m in ws["c"].of_type("group_chat")][-2:] == ["c1", "c2"]
+
+
 async def main() -> None:
     tests = [v for k, v in globals().items() if k.startswith("test_")]
     for t in tests:
