@@ -32,8 +32,12 @@ async def peer(base, name, protocol):
                         await send({"type": "pong"})
                     elif incoming["type"] == "error":
                         raise AssertionError(incoming)
+                    elif incoming["type"] == "ack" and incoming.get("confirmed"):
+                        continue  # second ack (recipient confirmed); timings use the first
                     elif incoming["type"] == kind:
                         assert codec.matches(raw), (codec.name, raw[:12])
+                        if kind == "chat":  # confirm receipt, like the browser client
+                            await send({"type": "received", "id": incoming["id"]})
                         return incoming
 
         yield send, receive

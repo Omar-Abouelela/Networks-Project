@@ -32,6 +32,7 @@ async function connect(name, protocol) {
     const message = Wire.decode(data);
     if (message.type === "ping") send({ type: "pong" });
     else inbox.push({ data, message });
+    if (message.type === "chat" && message.id) send({ type: "received", id: message.id });
   });
   await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error(`Could not connect ${name}`)), 3500);

@@ -77,6 +77,8 @@ class Peer:
                     continue
                 msg["_t"] = stamp
                 self.inbox.put_nowait(msg)
+                if msg.get("type") == "chat" and msg.get("id"):  # confirm, like the browser
+                    await self.ws.send(json.dumps({"type": "received", "id": msg["id"]}))
         except Exception:
             pass
 

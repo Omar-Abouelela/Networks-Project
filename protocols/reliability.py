@@ -10,6 +10,12 @@ Guarantees for 1-to-1 chat:
   * Retransmissions (same sender + id) are never delivered twice; they are re-ACKed.
   * Messages for offline users are queued and delivered IN ORDER on reconnect, and
     the original sender is told "delivered" once that happens.
+  * A message pushed onto a socket is kept as "unconfirmed" until the recipient's
+    browser answers with a ``received`` receipt. A phone that enters airplane mode
+    cannot close its TCP connection, so for a few seconds the server still writes
+    into a dead socket and the write "succeeds". Without receipts those messages
+    would be lost; with them, everything unconfirmed is resent on reconnect (the
+    client drops ids it already has and simply re-sends the receipt).
   * A message arriving in Protocol B is translated for a Protocol A recipient (and
     vice versa), because the server always works on the normalized dict.
 """
@@ -147,6 +153,20 @@ class OfflineQueue:
         """Total queued messages across all recipients."""
         return sum(len(q) for q in self._queues.values())
 
+    def items(self, recipient: str) -> list[QueuedMessage]:
+        """Snapshot of everything waiting for ``recipient``, oldest first."""
+        return list(self._queues.get(recipient, {}).values())
+
+    def pop(self, recipient: str, msg_id: str) -> QueuedMessage | None:
+        """Remove and return one message (None if it is not there)."""
+        queue = self._queues.get(recipient)
+        if queue is None:
+            return None
+        item = queue.pop(msg_id, None)
+        if not queue:
+            del self._queues[recipient]
+        return item
+
 
 # ------------------------------------------------------------ the main service
 
@@ -167,6 +187,8 @@ class ReliabilityLayer:
         self.dedup = Deduplicator()
         self.seq = SequenceTracker()
         self.queue = OfflineQueue()
+        # Sent onto a socket but not yet confirmed by the recipient's browser.
+        self.unconfirmed = OfflineQueue()
         self._client_proto: dict[str, str] = {}
         self._flushing: set[str] = set()
         self.duplicates_dropped = 0
@@ -246,6 +268,8 @@ class ReliabilityLayer:
         # Keep order: if older messages are still queued for this user, go behind them.
         if not self.queue.has_pending(recipient):
             delivered = await self._send(recipient, outgoing)
+            if delivered:
+                self._await_receipt(msg_id, sender, recipient, outgoing)
         if not delivered:
             self.queue.enqueue(QueuedMessage(msg_id, sender, recipient, outgoing, time.time()))
             if self.manager.is_online(recipient):
@@ -278,6 +302,7 @@ class ReliabilityLayer:
                 if not await self._send(recipient, item.message):
                     break  # still unreachable: keep it queued, retry next time
                 self.queue.remove(recipient, item.msg_id)
+                self._await_receipt(item.msg_id, item.sender, recipient, item.message)
                 sent += 1
                 if item.msg_id not in silent_ids and self.manager.is_online(item.sender):
                     await self._send(item.sender, {
@@ -290,14 +315,48 @@ class ReliabilityLayer:
             logger.info("Offline sync: delivered %d queued message(s) to %s", sent, recipient)
         return sent
 
+    # -- end-to-end receipts ---------------------------------------------
+
+    def _await_receipt(self, msg_id: str, sender: str, recipient: str,
+                       message: dict[str, Any]) -> None:
+        """Remember a pushed message until the recipient confirms it arrived."""
+        self.unconfirmed.enqueue(QueuedMessage(msg_id, sender, recipient, message, time.time()))
+
+    async def on_receipt(self, recipient: str, msg_id: Any) -> None:
+        """The recipient's browser confirmed ``msg_id``: stop tracking it, tell the sender."""
+        item = self.unconfirmed.pop(recipient, str(msg_id or ""))
+        if item is None:
+            return  # already confirmed (a receipt for a resent duplicate)
+        await self._send(item.sender, {
+            "type": "ack", "id": item.msg_id, "seq": item.message.get("seq"),
+            "delivered_live": True, "confirmed": True,
+        })
+
+    async def resend_unconfirmed(self, recipient: str) -> int:
+        """Resend every message the recipient never confirmed, oldest first."""
+        sent = 0
+        for item in self.unconfirmed.items(recipient):
+            if not await self._send(recipient, item.message):
+                break
+            sent += 1
+        if sent:
+            logger.info("Resent %d unconfirmed message(s) to %s", sent, recipient)
+        return sent
+
     async def on_connect(self, client_id: str) -> None:
-        """Call right after a client connects: replay what it missed while offline."""
+        """Call right after a client connects: replay what it missed while offline.
+
+        Unconfirmed messages are always older than queued ones (a message is only
+        queued once the recipient is known to be unreachable), so they go first.
+        """
+        await self.resend_unconfirmed(client_id)
         await self.flush(client_id)
 
     def stats(self) -> dict[str, int]:
         """Counters that can be shown on the metrics dashboard."""
         return {
             "queued_messages": self.queue.total(),
+            "unconfirmed_messages": self.unconfirmed.total(),
             "duplicates_dropped": self.duplicates_dropped,
             "sequence_gaps": self.gaps_detected,
         }

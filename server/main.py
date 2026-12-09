@@ -31,7 +31,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 CLIENT_DIR = BASE_DIR / "client"
 METRICS_HTML = Path(__file__).resolve().parent / "metrics_dashboard.html"
 
-manager = ConnectionManager(heartbeat_interval=3.0, stale_timeout=7.0)
+# Ping every 2 s; drop a client after 5 s of silence (dead phone noticed in <= ~7 s).
+manager = ConnectionManager(heartbeat_interval=2.0, stale_timeout=5.0)
 reliability = ReliabilityLayer(manager)
 groups = GroupManager(manager, reliability.send_event)
 metrics = MetricsTracker(throughput_window_sec=10.0, max_logs=50)
@@ -179,6 +180,10 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
 
             msg_type = data.get("type", "chat")
             if msg_type == "pong":
+                continue
+            if msg_type == "received":
+                # Recipient confirms a direct message really reached the phone.
+                await reliability.on_receipt(client_id, data.get("id"))
                 continue
 
             if await groups.handle(client_id, data):

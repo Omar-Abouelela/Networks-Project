@@ -25,6 +25,11 @@
   let keyForPassphrase = "";
   let derivedKey = null;
   let noticeTimer = null;
+  // Time of the last sign of life from the current socket (any frame, or the
+  // start of a connection attempt). The server pings every 2 s, so a long gap
+  // means the connection died silently, e.g. the phone went into airplane mode.
+  let lastActivity = 0;
+  const SILENCE_LIMIT_MS = 7000;
 
   function lastId() {
     try { return localStorage.getItem(LAST_ID_KEY) || JSON.parse(localStorage.getItem(STORE_KEY) || "{}").clientId || ""; }
@@ -127,6 +132,7 @@
     setConnection("Connecting…", "waiting");
 
     const previous = socket;
+    lastActivity = Date.now();
     let connection;
     try {
       const protocol = elements["protocol-select"].value;
@@ -152,7 +158,11 @@
       const syncGroups = groupSyncState();
       if (Object.keys(syncGroups).length) sendFrame({ type: "group_sync", groups: syncGroups });
     });
-    connection.addEventListener("message", (event) => { if (socket === connection) handleFrame(event.data); });
+    connection.addEventListener("message", (event) => {
+      if (socket !== connection) return;
+      lastActivity = Date.now();
+      handleFrame(event.data);
+    });
     connection.addEventListener("error", () => { if (socket === connection) setConnection("Connection interrupted", "waiting"); });
     connection.addEventListener("close", (event) => {
       if (socket !== connection) return;
@@ -182,10 +192,35 @@
   function scheduleReconnect() {
     if (manuallyDisconnected) return;
     retryCount += 1;
-    const wait = Math.min(30000, 1000 * (2 ** Math.min(retryCount - 1, 5)));
+    // Short, capped backoff (0.5 s, 1 s, 2 s, then every 3 s): the server is on
+    // the same LAN, so a long wait only delays catching up after airplane mode.
+    const wait = Math.min(3000, 500 * (2 ** Math.min(retryCount - 1, 3)));
     setConnection(`Reconnecting in ${Math.ceil(wait / 1000)}s`, "waiting");
+    clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, wait);
   }
+
+  // Reconnect right away instead of waiting for the backoff timer.
+  function reconnectNow() {
+    if (manuallyDisconnected) return;
+    clearTimeout(retryTimer);
+    connect();
+  }
+
+  // Watchdog: a dead connection (no pings for SILENCE_LIMIT_MS) or a connection
+  // attempt that hangs is replaced with a fresh one.
+  setInterval(() => {
+    if (manuallyDisconnected || !socket || socket.readyState >= WebSocket.CLOSING) return;
+    if (Date.now() - lastActivity > SILENCE_LIMIT_MS) reconnectNow();
+  }, 1000);
+  // The network came back (airplane mode off, Wi-Fi rejoined): the old socket
+  // may look open but is dead, so always start a fresh one.
+  window.addEventListener("online", reconnectNow);
+  // A phone that was locked or in the background may have lost its socket.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (!isConnected() || Date.now() - lastActivity > 4000) reconnectNow();
+  });
 
   function startPresencePolling() {
     stopPresencePolling();
@@ -327,6 +362,9 @@
     else if (!Array.isArray(state.direct[id])) state.direct[id] = [];
     const list = kind === "group" ? state.groups[id].messages : state.direct[id];
     const messageId = normalizeId(frame.id) || `${from}:${frame.group_seq || frame.seq || frame.client_ts || Date.now()}`;
+    // Confirm every direct message to the server, even one we already have (a
+    // resend after reconnect), so the server stops holding it for us.
+    if (kind === "direct" && frame.id) sendFrame({ type: "received", id: frame.id });
     if (list.some((message) => message.id === messageId && message.from === from)) return;
     list.push({ ...frame, id: messageId, from, receivedAt: Date.now(), status: "received" });
     if (kind === "group" && frame.members) ensureGroup(id, frame.members);
@@ -342,8 +380,13 @@
       message.status = "stored";
       if (Number.isFinite(frame.group_seq)) message.group_seq = frame.group_seq;
       state.pending = state.pending.filter((item) => item.id !== frame.id);
-    } else if (frame.delivered_live) {
+    } else if (frame.confirmed) {
+      // The recipient's phone confirmed it has the message.
       message.status = "delivered";
+      state.pending = state.pending.filter((item) => item.id !== frame.id);
+    } else if (frame.delivered_live) {
+      // The server pushed it to the recipient and now holds it until they confirm.
+      if (message.status !== "delivered") message.status = "sent";
       state.pending = state.pending.filter((item) => item.id !== frame.id);
     } else {
       message.status = "queued";
