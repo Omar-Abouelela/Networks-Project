@@ -45,27 +45,27 @@ HEAD_BG = colors.HexColor("#EEF3F2")
 LEFT = 51
 PAGE_W, PAGE_H = A4
 
-BODY = ParagraphStyle("body", fontName="Helvetica", fontSize=11.5, leading=14.3,
+BODY = ParagraphStyle("body", fontName="Helvetica", fontSize=11.0, leading=13.5,
                       textColor=TEXT, alignment=TA_LEFT, leftIndent=13, bulletIndent=1,
-                      spaceAfter=4.5, bulletFontName="ZapfDingbats", bulletFontSize=6.5,
+                      spaceAfter=3.8, bulletFontName="ZapfDingbats", bulletFontSize=6.5,
                       bulletColor=TEAL)
-TITLE = ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=21, leading=25,
-                       textColor=NAVY, spaceBefore=14, spaceAfter=6, keepWithNext=1)
-SUBTITLE = ParagraphStyle("sub", fontName="Helvetica", fontSize=10, leading=13,
-                          textColor=MUTED, spaceAfter=10)
-HEADING = ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=12.5, leading=15.5,
-                         textColor=TEAL, spaceBefore=8, spaceAfter=6, keepWithNext=1)
-CODEBOX = ParagraphStyle("code", fontName="Courier", fontSize=8.2, leading=10.5,
-                         textColor=NAVY, backColor=CODE_BG, borderPadding=(6, 8, 6, 8),
-                         leftIndent=24, rightIndent=8, spaceBefore=6, spaceAfter=12)
-CELL = ParagraphStyle("cell", fontName="Helvetica", fontSize=10.8, leading=12.8, textColor=TEXT)
+TITLE = ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=19, leading=23,
+                       textColor=NAVY, spaceBefore=10, spaceAfter=5, keepWithNext=1)
+SUBTITLE = ParagraphStyle("sub", fontName="Helvetica", fontSize=11.0, leading=13.5,
+                          textColor=MUTED, spaceAfter=8)
+HEADING = ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=12.0, leading=14.8,
+                         textColor=TEAL, spaceBefore=7, spaceAfter=5, keepWithNext=1)
+CODEBOX = ParagraphStyle("code", fontName="Courier", fontSize=11.0, leading=13.2,
+                         textColor=NAVY, backColor=CODE_BG, borderPadding=(5, 6, 5, 6),
+                         leftIndent=13, rightIndent=0, spaceBefore=5, spaceAfter=9)
+CELL = ParagraphStyle("cell", fontName="Helvetica", fontSize=11.0, leading=13.0, textColor=TEXT)
 CELLB = ParagraphStyle("cellb", parent=CELL, fontName="Helvetica-Bold")
 
 
 def inline(text: str) -> str:
     """Escape XML, then turn **bold** and `code` into ReportLab markup."""
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    text = re.sub(r"`([^`]+)`", r'<font name="Courier" size="9.6" color="#18314A">\1</font>', text)
+    text = re.sub(r"`([^`]+)`", r'<font name="Courier" size="11" color="#18314A">\1</font>', text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", text)
     return text
 
