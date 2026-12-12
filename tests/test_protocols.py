@@ -205,6 +205,33 @@ async def test_airplane_mode_dead_socket_is_resent() -> None:
     assert len(new_bob.sent) == 3, "confirmed messages are not resent"
 
 
+async def test_message_arriving_during_connect_is_not_resent() -> None:
+    """Regression: a message that reaches a client between connect and on_connect().
+
+    The server registers the socket first and replays missed messages a moment later.
+    A message pushed in that gap is already on the new socket, so the replay must not
+    send it a second time (it used to: duplicates showed up on raw sockets).
+    """
+    _, layer, ws = await world(["alice", "bob"])  # bob is registered, on_connect not run yet
+    await layer.route_direct("alice", await decoded(layer, "alice", json.dumps(chat("bob", 1, "p1"))))
+    assert [m["payload"] for m in ws["bob"].sent] == ["p1"]
+    await layer.on_connect("bob")
+    assert [m["payload"] for m in ws["bob"].sent] == ["p1"], "must not be delivered twice"
+    assert layer.stats()["unconfirmed_messages"] == 1, "still waiting for bob's receipt"
+
+
+async def test_reconnect_resends_old_messages_but_not_new_ones_twice() -> None:
+    """Old messages (dead socket) are replayed once; one that arrived during connect is not."""
+    cm, layer, ws = await world(["alice", "bob"])
+    await layer.route_direct("alice", await decoded(layer, "alice", json.dumps(chat("bob", 1, "p1"))))  # dead socket
+    new_bob = FakeWebSocket()
+    await cm.connect("bob", new_bob)  # type: ignore[arg-type]
+    await layer.route_direct("alice", await decoded(layer, "alice", json.dumps(chat("bob", 2, "p2"))))  # during connect
+    await layer.on_connect("bob")
+    got = sorted(m["payload"] for m in new_bob.sent)
+    assert got == ["p1", "p2"], f"each message exactly once, got {got}"
+
+
 async def test_retransmit_is_deduplicated() -> None:
     _, layer, ws = await world(["alice", "bob"])
     raw = json.dumps(chat("bob", 1))

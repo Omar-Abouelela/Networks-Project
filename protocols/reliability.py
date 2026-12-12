@@ -104,13 +104,13 @@ class SequenceTracker:
 
 @dataclass
 class QueuedMessage:
-    """A message waiting for an offline recipient."""
+    """A message waiting for an offline recipient, or pushed and awaiting its receipt."""
 
     msg_id: str
     sender: str
     recipient: str
     message: dict[str, Any]
-    enqueued_at: float
+    enqueued_at: float  # time.monotonic(): same clock as ConnectionManager.connected_since()
 
 
 class OfflineQueue:
@@ -271,7 +271,7 @@ class ReliabilityLayer:
             if delivered:
                 self._await_receipt(msg_id, sender, recipient, outgoing)
         if not delivered:
-            self.queue.enqueue(QueuedMessage(msg_id, sender, recipient, outgoing, time.time()))
+            self.queue.enqueue(QueuedMessage(msg_id, sender, recipient, outgoing, time.monotonic()))
             if self.manager.is_online(recipient):
                 await self.flush(recipient, silent_ids={msg_id})
                 delivered = not self.queue.contains(recipient, msg_id)
@@ -320,7 +320,7 @@ class ReliabilityLayer:
     def _await_receipt(self, msg_id: str, sender: str, recipient: str,
                        message: dict[str, Any]) -> None:
         """Remember a pushed message until the recipient confirms it arrived."""
-        self.unconfirmed.enqueue(QueuedMessage(msg_id, sender, recipient, message, time.time()))
+        self.unconfirmed.enqueue(QueuedMessage(msg_id, sender, recipient, message, time.monotonic()))
 
     async def on_receipt(self, recipient: str, msg_id: Any) -> None:
         """The recipient's browser confirmed ``msg_id``: stop tracking it, tell the sender."""
@@ -333,9 +333,17 @@ class ReliabilityLayer:
         })
 
     async def resend_unconfirmed(self, recipient: str) -> int:
-        """Resend every message the recipient never confirmed, oldest first."""
+        """Resend every message an EARLIER connection never confirmed, oldest first.
+
+        A message pushed after the current socket was registered (it arrived in the
+        short gap between connect and this replay) is already on the new socket, so
+        it is skipped; resending it would deliver a duplicate.
+        """
         sent = 0
+        since = self.manager.connected_since(recipient)
         for item in self.unconfirmed.items(recipient):
+            if since is not None and item.enqueued_at > since:
+                continue  # pushed over the current connection, not lost
             if not await self._send(recipient, item.message):
                 break
             sent += 1
