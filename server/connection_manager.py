@@ -43,6 +43,11 @@ class ConnectionManager:
         """Return True if client_id currently has an active connection."""
         return client_id in self._connections
 
+    def connected_since(self, client_id: str) -> float | None:
+        """time.monotonic() when client_id's current socket was registered (None if offline)."""
+        conn = self._connections.get(client_id)
+        return conn.connected_at if conn is not None else None
+
     async def connect(self, client_id: str, websocket: WebSocket) -> None:
         """Accept and register a client WebSocket, replacing any prior stale socket."""
         await websocket.accept()
