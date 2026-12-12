@@ -38,6 +38,7 @@ import os
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import uuid
@@ -269,15 +270,21 @@ async def reliability_offline(base_ws: str, proto: str, n: int) -> dict[str, Any
 # ------------------------------------------------------------ server control
 
 def start_server(port: int) -> subprocess.Popen:
-    """Launch uvicorn on `port` and wait until /api/metrics answers."""
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "server.main:app", "--host", "127.0.0.1",
-         "--port", str(port), "--log-level", "warning"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )
+    """Launch uvicorn on `port` and wait until /api/metrics answers.
+
+    The server logs one line per message. Its output goes to a file, not a pipe:
+    a pipe that nobody reads fills up during a long run and freezes the server.
+    """
+    log_path = Path(tempfile.gettempdir()) / f"relay-bench-{port}.log"
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "server.main:app", "--host", "127.0.0.1",
+             "--port", str(port), "--log-level", "warning"],
+            stdout=log, stderr=subprocess.STDOUT,
+        )
     for _ in range(80):
         if proc.poll() is not None:
-            raise RuntimeError(f"Server exited early: {proc.communicate()[1].decode()}")
+            raise RuntimeError(f"Server exited early: {log_path.read_text(errors='replace')}")
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/metrics", timeout=1):
                 return proc
