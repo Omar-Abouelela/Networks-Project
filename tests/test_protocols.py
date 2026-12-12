@@ -166,11 +166,11 @@ async def test_offline_queue_flushes_in_order() -> None:
 
 async def test_receipt_confirms_to_sender() -> None:
     _, layer, ws = await world(["alice", "bob"])
-    await layer.route_direct("alice", await layer.decode("alice", json.dumps(chat("bob", 1))))
+    await layer.route_direct("alice", await layer.decode("alice", json.dumps(chat("bob", 1)))) # type: ignore
     assert layer.stats()["unconfirmed_messages"] == 1
     receipt = await layer.decode("bob", json.dumps({"type": "received", "id": "m1"}))
     assert receipt == {"type": "received", "id": "m1", "protocol": "protocol_a"}
-    await layer.on_receipt("bob", receipt["id"])
+    await layer.on_receipt("bob", receipt["id"]) # type: ignore
     acks = ws["alice"].of_type("ack")
     assert acks[-1]["confirmed"] is True and acks[-1]["id"] == "m1"
     assert layer.stats()["unconfirmed_messages"] == 0
@@ -178,7 +178,7 @@ async def test_receipt_confirms_to_sender() -> None:
     assert len(ws["alice"].of_type("ack")) == 2
     # Receipts also work in Protocol B (id travels in the header).
     frame = ProtocolB().encode({"type": "received", "id": "m9"})
-    assert (await layer.decode("bob", frame))["id"] == "m9"
+    assert (await layer.decode("bob", frame))["id"] == "m9" # type: ignore
 
 
 async def test_airplane_mode_dead_socket_is_resent() -> None:
@@ -189,7 +189,7 @@ async def test_airplane_mode_dead_socket_is_resent() -> None:
     """
     cm, layer, ws = await world(["alice", "bob"])
     for i in range(1, 4):  # written into bob's (secretly dead) socket
-        res = await layer.route_direct("alice", await layer.decode("alice", json.dumps(chat("bob", i, f"p{i}"))))
+        res = await layer.route_direct("alice", await layer.decode("alice", json.dumps(chat("bob", i, f"p{i}")))) # type: ignore
         assert res and res.delivered_live
     assert layer.stats()["unconfirmed_messages"] == 3
 
