@@ -31,6 +31,8 @@ HEADER_FIELDS = 9  # MAGIC .. payload_len
 _HEADER_KEYS = {"type", "id", "seq", "from", "to", "client_ts", "iv",
                 "payload", "ciphertext", "protocol"}
 
+_CONTROL_HEADER_KEYS = {"type", "id", "seq", "from", "to", "client_ts", "protocol"}
+
 
 def _esc(value: Any) -> str:
     return "" if value is None else quote(str(value), safe="")
@@ -110,7 +112,7 @@ class ProtocolB(Protocol):
             body = "" if body is None else str(body)
         else:
             target = message.get("to")
-            extras = {k: v for k, v in message.items() if k not in _HEADER_KEYS}
+            extras = {k: v for k, v in message.items() if k not in _CONTROL_HEADER_KEYS}
             body = json.dumps(extras, ensure_ascii=False, separators=(",", ":")) if extras else ""
 
         ts = message.get("client_ts")

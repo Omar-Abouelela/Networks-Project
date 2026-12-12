@@ -56,6 +56,6 @@ def validate_message(msg: dict[str, Any]) -> None:
     if not (has_plain or has_cipher):
         raise ProtocolError("message needs 'payload' or 'ciphertext' + 'iv'")
 
-    body = msg.get("ciphertext") if has_cipher else msg.get("payload")
+    body: str = msg["ciphertext"] if has_cipher else msg["payload"]  # checked to be str above
     if len(body) > MAX_FIELD_CHARS:
         raise ProtocolError("message too large")
