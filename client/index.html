@@ -7,7 +7,8 @@
   <title>CSEN 503 · Relay</title>
   <link rel="stylesheet" href="/client/styles.css" />
   <script defer src="/client/crypto.js"></script>
-  <script defer src="/client/app.js"></script>
+  <script defer src="/client/protocol.js"></script>
+  <script defer src="/client/app.js?v=receipts-1"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -35,7 +36,7 @@
       <span class="connection-hint">Connect from the same Wi-Fi or hotspot as the server.</span>
     </div>
 
-    <div class="workspace">
+    <div id="workspace" class="workspace">
       <aside class="sidebar" aria-label="Chats and online users">
         <div class="sidebar-heading">
           <div><span class="eyebrow">MESSAGES</span><h1>Workspace</h1></div>
@@ -79,6 +80,7 @@
           <p class="eyebrow">LOCAL NETWORK CHAT</p>
           <h2>Your conversations, in one place.</h2>
           <p>Connect to the server, then choose someone online or start a chat by ID.</p>
+          <button id="empty-sidebar-toggle" class="button button-quiet empty-sidebar-toggle" type="button">Show chats</button>
           <div class="empty-note"><span class="note-icon">⌁</span><span>Messages stay on this device. Encrypted messages use your shared passphrase.</span></div>
         </section>
 

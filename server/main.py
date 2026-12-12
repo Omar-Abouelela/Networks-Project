@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import base64
+import binascii
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,6 +16,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from protocols.reliability import ReliabilityLayer
 from server.connection_manager import ConnectionManager
 from server.groups import GroupManager
 from server.metrics import MetricsTracker
@@ -28,27 +31,49 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 CLIENT_DIR = BASE_DIR / "client"
 METRICS_HTML = Path(__file__).resolve().parent / "metrics_dashboard.html"
 
-manager = ConnectionManager(heartbeat_interval=3.0, stale_timeout=7.0)
-groups = GroupManager(manager)
+# Ping every 2 s; drop a client after 5 s of silence (dead phone noticed in <= ~7 s).
+manager = ConnectionManager(heartbeat_interval=2.0, stale_timeout=5.0)
+reliability = ReliabilityLayer(manager)
+groups = GroupManager(manager, reliability.send_event)
 metrics = MetricsTracker(throughput_window_sec=10.0, max_logs=50)
+DEMO_CIPHERTEXT = os.environ.get("RELAY_DEMO_CIPHERTEXT") == "1"
+
+
+def _ciphertext_info(data: dict[str, Any]) -> tuple[str, int] | None:
+    """Recognize the shape of browser AES-GCM output without retaining its body."""
+    ciphertext, iv = data.get("ciphertext"), data.get("iv")
+    if "payload" in data or not isinstance(ciphertext, str) or not isinstance(iv, str):
+        return None
+    if len(iv) != 16 or not 24 <= len(ciphertext) <= 64_000:
+        return None
+    try:
+        nbytes = len(base64.b64decode(ciphertext, validate=True))
+        if len(base64.b64decode(iv, validate=True)) != 12 or nbytes < 16:
+            return None
+    except (ValueError, binascii.Error):
+        return None
+    return ciphertext, nbytes
 
 
 def _record_message_metrics(sender: str, recipient: str, data: dict[str, Any]) -> None:
-    """Record latency, throughput, and payload preview for any routed chat message."""
+    """Record routing metrics without exposing message contents."""
     protocol = str(data.get("protocol", "protocol_a"))
-    payload_preview = str(data.get("ciphertext") or data.get("payload") or "")
     sent_ts = data.get("client_ts")
     latency_ms: float | None = None
     if isinstance(sent_ts, (int, float)):
         latency_ms = max(0.0, (time.time() * 1000.0) - float(sent_ts))
 
+    encrypted = _ciphertext_info(data)
     metrics.record_message(
         sender=sender,
         recipient=recipient,
         protocol=protocol,
-        payload_preview=payload_preview,
         latency_ms=latency_ms,
+        ciphertext_bytes=encrypted[1] if encrypted else None,
     )
+    if DEMO_CIPHERTEXT and encrypted:
+        logger.info("Encryption demo: %s -> %s ciphertext=%s… (%d bytes)",
+                    sender, recipient, encrypted[0][:48], encrypted[1])
 
 
 async def _sync_and_broadcast_metrics() -> None:
@@ -67,6 +92,8 @@ async def _metrics_ticker() -> None:
 async def _on_clients_pruned(pruned_ids: list[str]) -> None:
     """Notify remaining clients and metrics dashboards when stale clients drop."""
     logger.info("Pruned stale clients (heartbeat timeout): %s", pruned_ids)
+    for cid in pruned_ids:
+        reliability.forget_client(cid)
     await _sync_and_broadcast_metrics()
     await manager.broadcast_json(
         {"type": "presence", "online_users": manager.online_users()}
@@ -133,27 +160,30 @@ async def metrics_websocket(websocket: WebSocket) -> None:
 async def client_websocket(websocket: WebSocket, client_id: str) -> None:
     """Handle concurrent client WebSocket connections, heartbeats, and message routing."""
     await manager.connect(client_id, websocket)
+    reliability.set_protocol_hint(client_id, websocket.query_params.get("protocol"))
     logger.info("Client connected: %s (active=%d)", client_id, manager.active_count)
     await _sync_and_broadcast_metrics()
     await manager.broadcast_json(
         {"type": "presence", "online_users": manager.online_users()}
     )
     await groups.sync_member(client_id)
+    await reliability.on_connect(client_id)
 
     try:
         while True:
             raw = await websocket.receive_text()
             manager.touch(client_id)
 
-            try:
-                data: dict[str, Any] = json.loads(raw)
-            except json.JSONDecodeError:
-                # Hook for Member 2's custom non-JSON protocol framing
-                logger.info("Raw frame from %s: %s", client_id, raw)
+            data = await reliability.decode(client_id, raw)
+            if data is None:
                 continue
 
             msg_type = data.get("type", "chat")
             if msg_type == "pong":
+                continue
+            if msg_type == "received":
+                # Recipient confirms a direct message really reached the phone.
+                await reliability.on_receipt(client_id, data.get("id"))
                 continue
 
             if await groups.handle(client_id, data):
@@ -166,47 +196,31 @@ async def client_websocket(websocket: WebSocket, client_id: str) -> None:
                     await _sync_and_broadcast_metrics()
                 continue
 
+            if msg_type != "chat":
+                continue
             recipient = str(data.get("to", ""))
             protocol = str(data.get("protocol", "protocol_a"))
-            payload_preview = str(data.get("ciphertext") or data.get("payload") or "")
-
             logger.info(
-                "[%s] %s -> %s | payload=%s",
+                "[%s] %s -> %s",
                 protocol,
                 client_id,
                 recipient,
-                payload_preview,
             )
             _record_message_metrics(sender=client_id, recipient=recipient, data=data)
 
             if recipient:
-                delivered = await manager.send_json(
-                    recipient,
-                    {
-                        **data,
-                        "from": client_id,
-                    },
-                )
-                # Send server ACK back to sender (Member 2 will extend with seq/offline queue)
-                await manager.send_json(
-                    client_id,
-                    {
-                        "type": "ack",
-                        "id": data.get("id"),
-                        "seq": data.get("seq"),
-                        "delivered_live": delivered,
-                    },
-                )
+                await reliability.route_direct(client_id, data)
 
             await _sync_and_broadcast_metrics()
 
     except WebSocketDisconnect:
         logger.info("Client disconnected cleanly: %s", client_id)
     except Exception as exc:
-        logger.warning("Client socket error (%s): %s", client_id, exc)
+        logger.warning("Client socket error (%s): %s", client_id, type(exc).__name__)
     finally:
         removed = await manager.disconnect(client_id, websocket)
         if removed:
+            reliability.forget_client(client_id)
             await _sync_and_broadcast_metrics()
             await manager.broadcast_json(
                 {"type": "presence", "online_users": manager.online_users()}

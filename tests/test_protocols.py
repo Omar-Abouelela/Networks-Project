@@ -157,8 +157,52 @@ async def test_offline_queue_flushes_in_order() -> None:
     delivered = [a for a in ws["alice"].of_type("ack") if a["delivered_live"]]
     assert [a["id"] for a in delivered] == ["m1", "m2", "m3"], "sender is told once delivered"
     assert layer.stats()["queued_messages"] == 0
+    for i in range(1, 4):
+        await layer.on_receipt("bob", f"m{i}")  # bob's browser confirms each one
+    assert layer.stats()["unconfirmed_messages"] == 0
     await layer.on_connect("bob")
-    assert len(ws["bob"].sent) == 3, "no replay on a second sync"
+    assert len(ws["bob"].sent) == 3, "no replay on a second sync once confirmed"
+
+
+async def test_receipt_confirms_to_sender() -> None:
+    _, layer, ws = await world(["alice", "bob"])
+    await layer.route_direct("alice", await layer.decode("alice", json.dumps(chat("bob", 1))))
+    assert layer.stats()["unconfirmed_messages"] == 1
+    receipt = await layer.decode("bob", json.dumps({"type": "received", "id": "m1"}))
+    assert receipt == {"type": "received", "id": "m1", "protocol": "protocol_a"}
+    await layer.on_receipt("bob", receipt["id"])
+    acks = ws["alice"].of_type("ack")
+    assert acks[-1]["confirmed"] is True and acks[-1]["id"] == "m1"
+    assert layer.stats()["unconfirmed_messages"] == 0
+    await layer.on_receipt("bob", "m1")  # a repeated receipt is harmless
+    assert len(ws["alice"].of_type("ack")) == 2
+    # Receipts also work in Protocol B (id travels in the header).
+    frame = ProtocolB().encode({"type": "received", "id": "m9"})
+    assert (await layer.decode("bob", frame))["id"] == "m9"
+
+
+async def test_airplane_mode_dead_socket_is_resent() -> None:
+    """A phone in airplane mode cannot close its socket, so sends into it 'succeed'.
+
+    Nothing reaches the phone, so it never confirms; on reconnect the server must
+    resend everything unconfirmed, in order, and nothing twice once confirmed.
+    """
+    cm, layer, ws = await world(["alice", "bob"])
+    for i in range(1, 4):  # written into bob's (secretly dead) socket
+        res = await layer.route_direct("alice", await layer.decode("alice", json.dumps(chat("bob", i, f"p{i}"))))
+        assert res and res.delivered_live
+    assert layer.stats()["unconfirmed_messages"] == 3
+
+    new_bob = FakeWebSocket()  # bob comes back on a fresh connection
+    await cm.connect("bob", new_bob)  # type: ignore[arg-type]
+    await layer.on_connect("bob")
+    assert [m["payload"] for m in new_bob.sent] == ["p1", "p2", "p3"], "lost messages resent in order"
+    for i in range(1, 4):
+        await layer.on_receipt("bob", f"m{i}")
+    confirmed = [a["id"] for a in ws["alice"].of_type("ack") if a.get("confirmed")]
+    assert confirmed == ["m1", "m2", "m3"], "sender sees Delivered only after bob confirms"
+    await layer.on_connect("bob")
+    assert len(new_bob.sent) == 3, "confirmed messages are not resent"
 
 
 async def test_retransmit_is_deduplicated() -> None:

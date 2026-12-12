@@ -26,7 +26,7 @@
 </head>
 <body>
   <h1>CSEN 503 — Live Server Metrics <span id="status" class="badge err">Connecting...</span></h1>
-  <div class="sub">Real-time connection count, throughput, latency, and server-observed payloads (ciphertext when E2E encrypted).</div>
+  <div class="sub">Live connections, throughput and latency. Message text stays out of this dashboard; encrypted traffic shows its ciphertext size.</div>
 
   <div class="grid">
     <div class="card">
@@ -59,7 +59,7 @@
         <th>Protocol</th>
         <th>From</th>
         <th>To</th>
-        <th>Server-Observed Payload</th>
+        <th>Payload status</th>
       </tr>
     </thead>
     <tbody id="logs">
@@ -69,6 +69,9 @@
 
   <script>
     const statusEl = document.getElementById("status");
+    const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    })[char]);
     function render(data) {
       document.getElementById("active").textContent = data.active_connections;
       document.getElementById("throughput").textContent = Number(data.throughput_mps).toFixed(2);
@@ -77,18 +80,18 @@
 
       const usersEl = document.getElementById("users");
       usersEl.innerHTML = data.online_users.length
-        ? data.online_users.map(u => `<span class="pill">${u}</span>`).join("")
+        ? data.online_users.map(u => `<span class="pill">${escapeHtml(u)}</span>`).join("")
         : '<span style="color:#64748b">None connected</span>';
 
       const logsEl = document.getElementById("logs");
       logsEl.innerHTML = data.recent_logs.length
         ? data.recent_logs.map(l => `
             <tr>
-              <td>${l.timestamp}</td>
-              <td>${l.protocol}</td>
-              <td>${l.sender}</td>
-              <td>${l.recipient}</td>
-              <td><code>${String(l.payload_preview).replace(/</g, "&lt;")}</code></td>
+              <td>${escapeHtml(l.timestamp)}</td>
+              <td>${escapeHtml(l.protocol)}</td>
+              <td>${escapeHtml(l.sender)}</td>
+              <td>${escapeHtml(l.recipient)}</td>
+              <td><code>${escapeHtml(l.ciphertext_bytes ? `Ciphertext (${l.ciphertext_bytes} bytes)` : "Text hidden")}</code></td>
             </tr>`).join("")
         : '<tr><td colspan="5" style="color:#64748b">Waiting for messages...</td></tr>';
     }
