@@ -17,6 +17,15 @@ Run from the project root:
 Notes: latency is measured on ONE machine (one clock), so it is one-way latency
 including the server hop. Run with --url from the laptop against a server on
 the hotspot to include real Wi-Fi conditions.
+
+The benchmark clients behave like the browser: every direct chat message they
+receive is confirmed with a {"type": "received", "id": ...} receipt. Without
+receipts the server treats messages as unconfirmed and replays them when the
+client reconnects (see ReliabilityLayer.resend_unconfirmed).
+
+See also tests/benchmark_protocols.py, which compares the two wire formats
+against a fresh local server; this file adds the codec, latency and
+loss/duplicate experiments.
 """
 
 from __future__ import annotations
@@ -145,8 +154,11 @@ class BenchClient:
                 frame = decode_any(raw)
                 if frame.get("type") == "ping":
                     await self.ws.send(json.dumps({"type": "pong"}))
-                else:
-                    await self.queue.put((time.perf_counter(), frame))
+                    continue
+                await self.queue.put((time.perf_counter(), frame))  # timestamp before replying
+                if frame.get("type") == "chat" and frame.get("id"):
+                    # Confirm like the browser does; control frames stay JSON.
+                    await self.ws.send(json.dumps({"type": "received", "id": frame["id"]}))
         except (websockets.ConnectionClosed, asyncio.CancelledError):
             pass
 
