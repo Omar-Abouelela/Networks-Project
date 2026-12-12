@@ -40,6 +40,20 @@ async def world(online: list[str]):
     return cm, layer, socks
 
 
+async def decoded(layer: ReliabilityLayer, client: str, raw: str) -> dict[str, Any]:
+    """Decode a frame that must be accepted (fails the test if the layer rejects it)."""
+    msg = await layer.decode(client, raw)
+    assert msg is not None, f"frame was unexpectedly rejected: {raw!r}"
+    return msg
+
+
+def proto_name(raw: str) -> str:
+    """Name of the protocol detected for a raw frame."""
+    proto = detect_protocol(raw)
+    assert proto is not None, f"no protocol detected for {raw!r}"
+    return proto.name
+
+
 def chat(to: str, i: int, payload: str = "hi", proto: str = "protocol_a") -> dict[str, Any]:
     return {"type": "chat", "id": f"m{i}", "seq": i, "to": to, "payload": payload,
             "protocol": proto, "client_ts": 1700000000000 + i}
@@ -78,6 +92,16 @@ async def test_protocol_b_encrypted_and_control_frames() -> None:
     assert out["delivered_live"] is True and out["id"] == "m1"
 
 
+async def test_protocol_b_group_control_frame() -> None:
+    b = ProtocolB()
+    create = {"type": "group_create", "group": "team", "members": ["a", "b", "c"]}
+    out = b.decode(b.encode(create))
+    assert out["group"] == "team" and out["members"] == ["a", "b", "c"]
+    gchat = {"type": "group_chat", "id": "g1", "seq": 1, "group": "team", "payload": SPECIAL}
+    out = b.decode(b.encode(gchat))
+    assert out["group"] == "team" and out["payload"] == SPECIAL
+
+
 async def test_protocol_b_rejects_corruption() -> None:
     b = ProtocolB()
     frame = b.encode(chat("bob", 1, "hello world"))
@@ -90,8 +114,8 @@ async def test_protocol_b_rejects_corruption() -> None:
 
 
 async def test_detect_protocol() -> None:
-    assert detect_protocol('{"a":1}').name == "protocol_a"
-    assert detect_protocol("PB1|chat|").name == "protocol_b"
+    assert proto_name('{"a":1}') == "protocol_a"
+    assert proto_name("PB1|chat|") == "protocol_b"
     assert detect_protocol("garbage") is None
 
 
@@ -109,7 +133,7 @@ async def test_sequence_tracker() -> None:
 
 async def test_live_delivery_and_ack() -> None:
     _, layer, ws = await world(["alice", "bob"])
-    msg = await layer.decode("alice", json.dumps(chat("bob", 1, SPECIAL)))
+    msg = await decoded(layer, "alice", json.dumps(chat("bob", 1, SPECIAL)))
     res = await layer.route_direct("alice", msg)
     assert res and res.delivered_live
     assert ws["bob"].sent[0]["payload"] == SPECIAL and ws["bob"].sent[0]["from"] == "alice"
@@ -120,7 +144,7 @@ async def test_live_delivery_and_ack() -> None:
 async def test_offline_queue_flushes_in_order() -> None:
     cm, layer, ws = await world(["alice"])
     for i in range(1, 4):
-        msg = await layer.decode("alice", json.dumps(chat("bob", i, f"p{i}")))
+        msg = await decoded(layer, "alice", json.dumps(chat("bob", i, f"p{i}")))
         res = await layer.route_direct("alice", msg)
         assert res and not res.delivered_live
     assert layer.stats()["queued_messages"] == 3
@@ -140,8 +164,8 @@ async def test_offline_queue_flushes_in_order() -> None:
 async def test_retransmit_is_deduplicated() -> None:
     _, layer, ws = await world(["alice", "bob"])
     raw = json.dumps(chat("bob", 1))
-    await layer.route_direct("alice", await layer.decode("alice", raw))
-    res = await layer.route_direct("alice", await layer.decode("alice", raw))
+    await layer.route_direct("alice", await decoded(layer, "alice", raw))
+    res = await layer.route_direct("alice", await decoded(layer, "alice", raw))
     assert res and res.duplicate
     assert len(ws["bob"].sent) == 1, "bob must get it exactly once"
     acks = ws["alice"].of_type("ack")
@@ -152,12 +176,12 @@ async def test_cross_protocol_translation() -> None:
     _, layer, ws = await world(["alice", "bob", "carol"])
     layer.set_protocol_hint("carol", "b")
     frame_b = ProtocolB().encode(chat("bob", 1, SPECIAL, "protocol_b"))
-    msg = await layer.decode("alice", frame_b)
+    msg = await decoded(layer, "alice", frame_b)
     await layer.route_direct("alice", msg)
     assert ws["bob"].sent[0]["payload"] == SPECIAL, "B sender -> A (JSON) recipient"
     assert isinstance(ws["alice"].sent[0], str) and ws["alice"].sent[0].startswith("PB1|ack|"), \
         "ACK goes back in the sender's own protocol"
-    await layer.route_direct("bob", await layer.decode("bob", json.dumps(chat("carol", 1, SPECIAL))))
+    await layer.route_direct("bob", await decoded(layer, "bob", json.dumps(chat("carol", 1, SPECIAL))))
     got = ProtocolB().decode(ws["carol"].sent[0])
     assert got["payload"] == SPECIAL and got["from"] == "bob", "A sender -> B recipient"
 
@@ -168,7 +192,7 @@ async def test_bad_frames_and_spoofing() -> None:
     assert await layer.decode("alice", "PB1|chat|truncated") is None
     assert len(ws["alice"].of_type("error")) == 2
     spoof = {**chat("bob", 1), "from": "mallory"}
-    msg = await layer.decode("alice", json.dumps(spoof))
+    msg = await decoded(layer, "alice", json.dumps(spoof))
     await layer.route_direct("alice", msg)
     assert ws["bob"].sent[0]["from"] == "alice"
 

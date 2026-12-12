@@ -28,8 +28,8 @@ from protocols.base import CHAT_TYPES, Protocol, ProtocolError, validate_message
 MAGIC = "PB1"
 SEP = "|"
 HEADER_FIELDS = 9  # MAGIC .. payload_len
-_HEADER_KEYS = {"type", "id", "seq", "from", "to", "group", "client_ts", "iv",
-                "payload", "ciphertext", "protocol"}
+# Keys that live in the header of a *control* frame; every other key travels as JSON extras.
+_CONTROL_HEADER_KEYS = {"type", "id", "seq", "from", "to", "client_ts", "protocol"}
 
 
 def _esc(value: Any) -> str:
@@ -91,7 +91,8 @@ class ProtocolB(Protocol):
                     raise ProtocolError("control frame body is not valid JSON") from exc
                 if not isinstance(extras, dict):
                     raise ProtocolError("control frame body must be a JSON object")
-                msg.update(extras)
+                for key, value in extras.items():
+                    msg.setdefault(key, value)  # extras can never override header fields
 
         validate_message(msg)
         return msg
@@ -110,7 +111,7 @@ class ProtocolB(Protocol):
             body = "" if body is None else str(body)
         else:
             target = message.get("to")
-            extras = {k: v for k, v in message.items() if k not in _HEADER_KEYS}
+            extras = {k: v for k, v in message.items() if k not in _CONTROL_HEADER_KEYS}
             body = json.dumps(extras, ensure_ascii=False, separators=(",", ":")) if extras else ""
 
         ts = message.get("client_ts")
