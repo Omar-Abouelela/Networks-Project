@@ -9,11 +9,14 @@ A real-time client-server messaging application where a laptop acts as the centr
 ## Project Structure
 ```text
 csen503-messaging/
-├── server/          # FastAPI server, connection manager, routing, metrics, and storage
-├── protocols/       # Application-layer protocol implementations (Protocol A & Protocol B)
-├── client/          # Mobile-friendly web interface (HTML/CSS/JS)
-├── docs/            # 3-page Design Document PDF
-├── tests/           # Performance evaluation & reliability scripts
+├── server/          # FastAPI server: connection manager, group chat, live metrics dashboard
+├── protocols/       # Protocol A (JSON) and Protocol B (PB1 frames), plus reliability:
+│                    #   ACKs, delivery receipts, deduplication, offline queue
+├── client/          # Mobile-friendly web UI, browser codecs for both protocols, Web Crypto
+├── docs/            # 3-page design document (PDF and Markdown source)
+├── tests/           # Tests, benchmarks and the real-network performance test
+├── scripts/         # create_lan_tls.py: temporary HTTPS certificate for phone encryption
+├── tools/           # build_design_pdf.py: rebuilds docs/design-document.pdf
 ├── requirements.txt # Python dependencies
 └── README.md        # Project overview and run instructions
 ```
@@ -63,11 +66,19 @@ python -m uvicorn server.main:app --host 192.168.1.6 --port 8443 --ssl-certfile 
 
 ### Verification and report
 
+Run these from the project root with the virtual environment active.
+
 ```powershell
-python -m tests.test_server_core
-python -m protocols.test_protocols
-python -m tests.test_groups
-python -m tests.benchmark_protocols
+# Tests (each ends with a "passed" line)
+python -m tests.test_server_core          # starts a local server and checks routing, special characters, metrics
+python -m tests.test_protocols            # Protocol A/B codecs, ACKs, receipts, deduplication, offline queue
+python -m tests.test_groups               # group chat: 3+ members, offline catch-up, isolation
+python -m tests.test_protocol_b_interop   # browser (JS) and server (Python) Protocol B agree; needs Node.js
+
+# Benchmarks (each starts its own local server unless you pass --url / --server)
+python -m tests.benchmark_protocols       # compares the two wire formats
+python -m tests.bench_protocols           # codec size and speed, latency, loss and duplicates
+python tests/perf_test.py --local         # latency, scalability and encrypted vs plain; see its header for real Wi-Fi runs
 ```
 
 With the local server running, Node.js 22 or newer can also run `node tests/browser_protocol_check.cjs http://127.0.0.1:8000`. This uses the same codec and encryption code as the web client. Before grading, repeat the full run with the actual phones and network, including airplane mode and encrypted group delivery.
