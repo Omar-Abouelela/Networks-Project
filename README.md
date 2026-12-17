@@ -51,18 +51,18 @@ uvicorn server.main:app --host 0.0.0.0 --port 8000
 
 ### Phone encryption over Wi-Fi
 
-Phone browsers require a trusted HTTPS connection for Web Crypto. The laptop browser can use the secure `localhost` exception. For a local demo, use a certificate the phones already trust for the host address, or create a temporary certificate with these commands. Replace `192.168.1.6` with the Wi-Fi IPv4 address from `ipconfig` on the **laptop that will run the server**.
+Phone browsers require a trusted HTTPS connection for Web Crypto. The laptop browser can use the secure `localhost` exception. For a local demo, use a certificate the phones already trust for the host address, or create a temporary certificate with these commands. Replace `172.20.10.6` with the Wi-Fi IPv4 address from `ipconfig` on the **laptop that will run the server**.
 
 ```powershell
 python -m pip install cryptography
-python scripts/create_lan_tls.py --ip 192.168.1.6
-python -m uvicorn server.main:app --host 192.168.1.6 --port 8443 --ssl-certfile .relay-tls/server-cert.pem --ssl-keyfile .relay-tls/server-key.pem
+python scripts/create_lan_tls.py --ip 172.20.10.6 --out .relay-tls/next
+.\.venv\Scripts\python.exe -m uvicorn server.main:app --host 172.20.10.6 --port 8443 --ssl-certfile .relay-tls/next/server-cert.pem --ssl-keyfile .relay-tls/next/server-key.pem
 ```
 
-1. Transfer only `.relay-tls/relay-demo-ca.cer` to the team phones through a trusted channel. The script prints the certificate fingerprint. Keep `server-key.pem` on the host laptop. The CA signing key is never written to disk.
+1. Transfer only `.relay-tls/next/relay-demo-ca.cer` to the team phones through a trusted channel. The script prints the certificate fingerprint. Keep `server-key.pem` on the host laptop. The CA signing key is never written to disk.
 2. Each phone owner installs the certificate. On Android, search Settings for **Install a certificate** and choose **CA certificate**. On iPhone, install the downloaded profile, then enable the Relay Demo CA in **Settings > General > About > Certificate Trust Settings**. [Apple's certificate trust instructions](https://support.apple.com/en-us/102390).
-3. On the same Wi-Fi, open `https://192.168.1.6:8443/` using the host's actual IP address. Continue once the browser opens the page with a trusted certificate. Use this HTTPS address as the **Server address** in Relay. Connect, enable **Encrypt messages**, and enter the same passphrase on each device. Recreate the demo group if this is a newly started server.
-4. After the demo, remove the Relay Demo CA from the phones through Settings. The generated certificates expire after seven days. If the host IP changes, use `--out .relay-tls/next` to create new certificates and pass the matching server files when starting Uvicorn.
+3. On the same Wi-Fi, open `https://172.20.10.6:8443/` using the host's actual IP address. Continue once the browser opens the page with a trusted certificate. Use this HTTPS address as the **Server address** in Relay. Connect, enable **Encrypt messages**, and enter the same passphrase on each device. Recreate the demo group if this is a newly started server.
+4. After the demo, remove the Relay Demo CA from the phones through Settings. The generated certificates expire after seven days. If the host IP changes, use `--out .relay-tls/next` (or another new folder) to create new certificates and pass the matching server files when starting Uvicorn.
 
 ### Verification and report
 
